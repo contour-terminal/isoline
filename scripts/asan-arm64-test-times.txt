@@ -233,6 +233,8 @@
 5.20 isoline_fuzz_test_guardpages
 5.19 spec.wasm3.core.memory64.memory_fill64
 5.07 isoline_differential_fuzzer.replay
+# Estimated, not measured, on 2026-12-31: as isoline_differential_fuzzer.replay, whose inputs are as long.
+5.07 isoline_differential_linked_fuzzer.replay
 4.86 spec.wasm3.core.bulk-memory.memory_copy
 4.67 isoline_test.EncodingSamples
 4.54 spec.wasm3.core.skip-stack-guard-page

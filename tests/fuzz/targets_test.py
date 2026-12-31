@@ -291,6 +291,19 @@ class Rules(unittest.TestCase):
                     self.assertEqual(row[column], tool[column])
         self.assertEqual(set(tools), {target.replace("_guard_fuzzer", "_fuzzer") for target in entries})
 
+    def test_linked_pairs_run_as_the_differential_target_does(self):
+        # The linked target's rows are the differential target's, lane by lane, but for whose inputs they are.
+        rows = {row["row"]: row for row in ROWS}
+        for lone in ("differential", "differential-production"):
+            linked = dict(rows[lone.replace("differential", "differential-linked", 1)])
+            with self.subTest(row=linked["row"]):
+                self.assertEqual((linked["target"], linked["source"], linked["inputs"]),
+                                 ("isoline_differential_linked_fuzzer", "DifferentialLinkedFuzzer.cpp",
+                                  "differential_linked"))
+                own = ("row", "target", "source", "inputs", "line")
+                self.assertEqual({column: value for column, value in linked.items() if column not in own},
+                                 {column: value for column, value in rows[lone].items() if column not in own})
+
 
 class BuildPresets(unittest.TestCase):
     def test_every_target_of_a_kind_is_in_its_build_preset(self):

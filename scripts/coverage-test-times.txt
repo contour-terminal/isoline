@@ -414,6 +414,8 @@
 6.32 isoline_wasi_http_test
 6.26 wasi-coverage-junit-isoline_wasi_http_test
 6.15 isoline_differential_fuzzer.replay
+# Estimated, not measured, on 2026-12-31: as isoline_differential_fuzzer.replay, whose inputs are as long.
+6.15 isoline_differential_linked_fuzzer.replay
 6.01 isoline_test.ReferenceInterpreter
 5.99 spec.compiled.production.wasm3.core.f64_cmp
 5.95 spec.compiled-guard.capped.deterministic.wasm3.core.f32_cmp

@@ -240,6 +240,8 @@
 4.83 isoline_test.Store
 4.79 c_api.example.finalize.compiled
 4.73 isoline_differential_fuzzer.replay
+# Estimated, not measured, on 2026-12-31: as isoline_differential_fuzzer.replay, whose inputs are as long.
+4.73 isoline_differential_linked_fuzzer.replay
 4.72 isoline_test.Liveness
 4.63 isoline_component_test.0
 4.55 isoline_hostile.Translator.branchArgumentsAreCharged

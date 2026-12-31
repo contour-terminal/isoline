@@ -204,6 +204,8 @@
 3.96 isoline_hostile.hostileShapesStayWithinTheBudget.wide_merge.Deterministic
 3.96 isoline_hostile.hostileShapesStayWithinTheBudget.wide_merge.Production
 3.95 isoline_differential_fuzzer.replay
+# Estimated, not measured, on 2026-12-31: as isoline_differential_fuzzer.replay, whose inputs are as long.
+3.95 isoline_differential_linked_fuzzer.replay
 3.87 spec.wasm3.core.f64
 3.84 badges-selftest
 3.82 spec.compiled-guard.capped.production.wasm3.core.f64

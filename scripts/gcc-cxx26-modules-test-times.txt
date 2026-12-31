@@ -228,6 +228,8 @@
 4.45 isoline_test.StackMaps
 4.40 contract-override-edited-response-file
 4.38 isoline_differential_fuzzer.replay
+# Estimated, not measured, on 2026-12-31: as isoline_differential_fuzzer.replay, whose inputs are as long.
+4.38 isoline_differential_linked_fuzzer.replay
 4.34 isoline_hostile.eachWeightClassStaysWithinItsWeight.call_argument
 4.28 spec.debug-sample.switch.wasm3.core.return_call_indirect
 4.26 spec.interpreter-stress.switch.wasm3.core.return_call_ref

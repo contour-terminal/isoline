@@ -13,7 +13,7 @@
 
 #include <isoline/meta/EnumRows.hpp>
 
-// The command lines of the nine fuzz tools: what each one does, what it takes, and its usage text, as one
+// The command lines of the fuzz tools: what each one does, what it takes, and its usage text, as one
 // table that both the parsers and the help read. docs/fuzzing.md is the guide they point at.
 namespace isoline::fuzz
 {
@@ -31,10 +31,11 @@ enum class FuzzTool : uint8_t
     SeedWriter,                    ///< isoline-fuzz-seeds.
     GarbageCollectionOracleFuzzer, ///< isoline_garbage_collection_oracle_fuzzer.
     CApiSequenceFuzzer,            ///< isoline_c_api_sequence_fuzzer.
+    DifferentialLinkedFuzzer,      ///< isoline_differential_linked_fuzzer.
 };
 
 /// The last FuzzTool enumerator; it must name whichever enumerator is listed last above.
-inline constexpr auto LastFuzzTool = FuzzTool::CApiSequenceFuzzer;
+inline constexpr auto LastFuzzTool = FuzzTool::DifferentialLinkedFuzzer;
 
 /// What a fuzz tool is.
 enum class FuzzToolKind : uint8_t
@@ -298,6 +299,23 @@ inline constexpr auto FuzzTools = std::to_array<FuzzToolRow>({
       .maxLength = 4096,
       .seeds = "",
       .environment = "" },
+    { .tool = FuzzTool::DifferentialLinkedFuzzer,
+      .kind = FuzzToolKind::Fuzzer,
+      .name = "isoline_differential_linked_fuzzer",
+      .summary =
+          "Generates two linked modules from each input, a provider and a consumer that imports its "
+          "functions "
+          "and its table, and runs both in one store on every engine of the build, comparing every "
+          "observable "
+          "of both instances against the reference interpreter. A difference is a finding: it prints the "
+          "divergence and stops. It takes isoline_differential_fuzzer's fuzz-table row flags.",
+      .operands = ReplayOperands,
+      .operandCount = OperandCount::AtLeast,
+      .inputs = "differential_linked",
+      .maxLength = 8192,
+      .seeds = "",
+      .environment =
+          "ISOLINE_FUZZ_LANE=deterministic|production runs that one lane; unset, every active lane." },
 });
 
 static_assert(meta::firstMisplacedRow<LastFuzzTool>(FuzzTools, &FuzzToolRow::tool) == meta::NoMisplacedRow,

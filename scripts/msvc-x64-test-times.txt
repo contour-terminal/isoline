@@ -330,6 +330,8 @@
 7.02 contract-flags-selftest
 6.76 badges-selftest
 6.52 isoline_differential_fuzzer.replay
+# Estimated, not measured, on 2026-12-31: as isoline_differential_fuzzer.replay, whose inputs are as long.
+6.52 isoline_differential_linked_fuzzer.replay
 6.45 isoline_test.CodeDump
 6.41 object-bytes-deterministic
 6.37 isoline_hostile.eachWeightClassStaysWithinItsWeight.call_argument

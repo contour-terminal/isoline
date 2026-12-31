@@ -381,6 +381,8 @@
 3.04 isoline_hostile.eachWeightClassStaysWithinItsWeight.br_table_label
 2.97 spec.debug-sample.switch.wasm3.core.return_call_indirect
 2.95 isoline_differential_fuzzer.replay
+# Estimated, not measured, on 2026-12-31: as isoline_differential_fuzzer.replay, whose inputs are as long.
+2.95 isoline_differential_linked_fuzzer.replay
 2.91 isoline_test.X86_64Relaxed
 2.88 isoline_hostile.eachWeightClassStaysWithinItsWeight.call_argument
 2.86 badges-selftest

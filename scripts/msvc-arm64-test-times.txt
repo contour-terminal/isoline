@@ -243,6 +243,8 @@
 13.21 isoline_test.Simd
 13.10 isoline_test.CodeDump
 13.09 isoline_differential_fuzzer.replay
+# Estimated, not measured, on 2026-12-31: as isoline_differential_fuzzer.replay, whose inputs are as long.
+13.09 isoline_differential_linked_fuzzer.replay
 12.71 isoline_test.SpillSlots
 12.16 isoline_test.Interpreter
 11.46 isoline_test.Dominators

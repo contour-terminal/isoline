@@ -1,9 +1,9 @@
 # SPDX-License-Identifier: Apache-2.0
 
 # The fuzz targets (docs/fuzzing.md): the module generator, the seeds, what each target does with one input, and
-# the nine tools' command lines (FuzzTools.hpp), as a library the unit tests, the tools and the entry points share.
+# the tools' command lines (FuzzTools.hpp), as a library the unit tests, the tools and the entry points share.
 
-add_library(isoline_fuzz STATIC FuzzRowOptions.cpp FuzzTargets.cpp FuzzTools.cpp GarbageCollectionProgram.cpp ModuleGenerator.cpp PinnedInputs.cpp
+add_library(isoline_fuzz STATIC DifferentialEntry.cpp FuzzRowOptions.cpp FuzzTargets.cpp FuzzTools.cpp GarbageCollectionProgram.cpp ModuleGenerator.cpp PinnedInputs.cpp
             Seeds.cpp ThreadsGenerator.cpp ThreadsLanes.cpp)
 target_include_directories(isoline_fuzz PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
 target_link_libraries(isoline_fuzz PUBLIC isoline_differential isoline::text core::cli)
@@ -209,7 +209,7 @@ if(ISOLINE_FUZZING)
     endforeach()
 endif()
 
-# The nine tools as a person runs them (FuzzToolProcess_test.cpp): -h, an unknown option, and SIGINT and SIGTERM,
+# The tools as a person runs them (FuzzToolProcess_test.cpp): -h, an unknown option, and SIGINT and SIGTERM,
 # which testing/StopProbe<platform>.cpp sends. One row per platform.
 if(WIN32)
     set(isolineStopProbeSource testing/StopProbeWindows.cpp)

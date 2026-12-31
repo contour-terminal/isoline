@@ -260,32 +260,6 @@ static_assert(meta::firstMisplacedRow<differential::LastParticipantCollector>(Co
 /// lanes"), since the observer forces the slow path of every poll, and the rest keep the fast paths fuzzed.
 inline constexpr auto DifferentialObservers = differential::ObserverPlan { .observedOneIn = 8 };
 
-/// The runner the differential target compares @p module with in @p row's lane: @p engines' participants,
-/// within the module's limits for them (differential::laneLimitsFor(), as the replay's:
-/// differential::replayRunner()), interrupted by @p seed's plan and observed one run in
-/// DifferentialObservers.
-/// @param module The module's bytes.
-/// @param row The lane.
-/// @param engines The engine set.
-/// @param seed The argument seed.
-/// @return The runner.
-[[nodiscard]] differential::DifferentialRunner differentialRunnerFor(std::span<std::byte const> module,
-                                                                     DifferentialLaneRow const& row,
-                                                                     EngineSet engines,
-                                                                     std::span<std::byte const> seed);
-
-/// differentialRunnerFor() of a module differential::loadForComparison() already loaded, so that it is not
-/// decoded again: what the differential target compares with.
-/// @param module The loaded module.
-/// @param row The lane.
-/// @param engines The engine set.
-/// @param seed The argument seed.
-/// @return The runner.
-[[nodiscard]] differential::DifferentialRunner differentialRunnerFor(validate::ValidatedModule const& module,
-                                                                     DifferentialLaneRow const& row,
-                                                                     EngineSet engines,
-                                                                     std::span<std::byte const> seed);
-
 /// Generates a module from @p input for each selected lane (its row's NanPolicy and generator mode) and runs
 /// it on every engine of the build for the lane, under differential::laneLimitsFor() (FuzzLimits, its steps
 /// sized from libFuzzer's timeout and the build), with the interruption plan the seed asks for
@@ -296,6 +270,13 @@ inline constexpr auto DifferentialObservers = differential::ObserverPlan { .obse
 /// @return The most severe verdict of the lanes (never Finding), or the first divergence.
 [[nodiscard]] std::expected<differential::Verdict, differential::Divergence> runDifferential(
     std::span<std::byte const> input, LaneSelection lanes);
+
+/// What a differential input generates, and what each engine instantiates in one store.
+enum class DifferentialForm : uint8_t
+{
+    LoneModule, ///< One module, which imports the host's functions alone (differentialModule()).
+    LinkedPair, ///< A provider and a consumer whose calls cross instances (differentialPair()).
+};
 
 /// What a differential run compares, and on which modules: what a fuzz-table row selects
 /// (FuzzRowOptions.hpp).
@@ -312,7 +293,37 @@ struct DifferentialSelection
     FeatureSet compiledFeatures = CompiledGeneratorFeatures;
     /// The collector its stressed participants run under, whose CollectorGenerations row its modules follow.
     differential::ParticipantCollector collector = differential::ParticipantCollector::Copying;
+    /// What its inputs generate: the target's, not a row's (DifferentialEntry.hpp).
+    DifferentialForm form = DifferentialForm::LoneModule;
 };
+
+/// The runner runDifferential() compares @p modules with in @p row's lane: @p selection's participants,
+/// within the modules' limits for them (differential::laneLimitsFor(), as the replay's:
+/// differential::replayRunner()), interrupted by @p seed's plan and observed one run in
+/// DifferentialObservers.
+/// @param modules The loaded modules of a run, in the order they are instantiated: one, or those it links.
+/// @param row The lane.
+/// @param selection What it compares: its participants, or its engine set's.
+/// @param seed The argument seed.
+/// @return The runner.
+[[nodiscard]] differential::DifferentialRunner differentialRunnerFor(
+    std::span<differential::LoadedModule const> modules,
+    DifferentialLaneRow const& row,
+    DifferentialSelection const& selection,
+    std::span<std::byte const> seed);
+
+/// The linked pair a differential input generates in @p row's lane for @p selection: the input's entropy is
+/// the pair's (generateLinkedPair(), which splits it between the two modules), its seed picks the generator
+/// mode, which both modules have, and the limits are differentialModule()'s, but half its extra functions and
+/// globals for each module: what bounds them is the time one input takes.
+/// Precondition (checked): the mode imports the host's functions, which the garbage-collection mode does not.
+/// @param input The input, split.
+/// @param row The lane.
+/// @param selection What it is generated for.
+/// @return The pair.
+[[nodiscard]] LinkedPair differentialPair(DifferentialInput const& input,
+                                          DifferentialLaneRow const& row,
+                                          DifferentialSelection const& selection);
 
 /// runDifferential() of @p selection: its lanes, its participants, its modules' generator modes.
 /// @param input The fuzzer's bytes (splitDifferentialInput()).

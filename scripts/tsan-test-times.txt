@@ -168,6 +168,8 @@
 7.52 isoline_test.FaultSites
 7.46 isoline_fuzz_tools_test
 7.27 isoline_differential_fuzzer.replay
+# Estimated, not measured, on 2026-12-31: as isoline_differential_fuzzer.replay, whose inputs are as long.
+7.27 isoline_differential_linked_fuzzer.replay
 6.93 isoline_differential_test.spec-seeds.11
 6.38 isoline_component_fuzz_test
 6.21 isoline_test.RelaxedResults

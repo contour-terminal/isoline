@@ -189,6 +189,8 @@
 2.51 badges-selftest
 2.21 isoline_test.Arm64Selector
 2.14 isoline_differential_fuzzer.replay
+# Estimated, not measured, on 2026-12-31: as isoline_differential_fuzzer.replay, whose inputs are as long.
+2.14 isoline_differential_linked_fuzzer.replay
 2.07 isoline_test.Dominators
 2.05 isoline_test.Selector
 1.90 isoline_test.SpillSlots

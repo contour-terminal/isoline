@@ -57,25 +57,57 @@ namespace
                                           .actual = std::string { differential::describe(applicability) } };
     }
 
-    /// The runner of @p participants in @p row's lane for @p module: within its limits for them
-    /// (differential::laneLimitsFor()), interrupted by @p seed's plan and observed one run in
-    /// DifferentialObservers.
-    [[nodiscard]] differential::DifferentialRunner runnerOf(
-        std::vector<differential::Participant> participants,
-        validate::ValidatedModule const& module,
-        DifferentialLaneRow const& row,
-        std::span<std::byte const> seed)
+    /// The generator limits of @p row's lane for @p selection.
+    [[nodiscard]] GeneratorLimits generatorLimitsFor(DifferentialLaneRow const& row,
+                                                     DifferentialSelection const& selection)
     {
-        auto const limits =
-            differential::laneLimitsFor(module, participants, differential::thisBuild().slowdown);
-        return differential::DifferentialRunner { std::move(participants),
-                                                  row.lane,
-                                                  limits,
-                                                  differential::interruptionFor(seed),
-                                                  DifferentialObservers };
+        auto limits = DifferentialGeneratorLimits;
+        limits.maxExtraGlobals =
+            CollectorGenerations[std::to_underlying(selection.collector)].maxExtraGlobals;
+        limits.nans = row.nans;
+        limits.compiledFeatures = selection.compiledFeatures;
+        limits.accessEdges = EngineSetGenerations[std::to_underlying(selection.engines)].accessEdges;
+        return limits;
     }
 
-    /// Observes the module of @p input in @p row's lane on @p selection's participants and compares. The
+    /// The name of a linked pair's consumer in the observations; the provider's is ProviderModuleName.
+    constexpr auto ConsumerModuleName = std::string_view { "consumer" };
+
+    /// The modules an input generates, in the order they are instantiated, each with its LinkedModule::name.
+    struct GeneratedModule
+    {
+        std::string_view name;
+        std::vector<std::byte> bytes;
+    };
+
+    /// The modules of @p input in @p row's lane for @p selection: of its form.
+    [[nodiscard]] std::vector<GeneratedModule> generatedModules(DifferentialInput const& input,
+                                                                DifferentialLaneRow const& row,
+                                                                DifferentialSelection const& selection)
+    {
+        auto modules = std::vector<GeneratedModule> {};
+        switch (selection.form)
+        {
+            case DifferentialForm::LoneModule:
+                modules.push_back({ .name = {},
+                                    .bytes = differentialModule(input,
+                                                                row,
+                                                                selection.engines,
+                                                                selection.modes,
+                                                                selection.compiledFeatures,
+                                                                selection.collector) });
+                break;
+            case DifferentialForm::LinkedPair: {
+                auto pair = differentialPair(input, row, selection);
+                modules.push_back({ .name = ProviderModuleName, .bytes = std::move(pair.provider) });
+                modules.push_back({ .name = ConsumerModuleName, .bytes = std::move(pair.consumer) });
+                break;
+            }
+        }
+        return modules;
+    }
+
+    /// Observes the modules of @p input in @p row's lane on @p selection's participants and compares. The
     /// lanes' modules differ in their NaN policy, so each lane observes its reference itself. A compiled-mode
     /// module the compiled participant refuses a deferred feature of is the generator's divergence: its mode
     /// promises the compiled features.
@@ -85,19 +117,19 @@ namespace
         DifferentialInput const& input,
         std::span<std::byte const> seed)
     {
-        auto const module = differentialModule(
-            input, row, selection.engines, selection.modes, selection.compiledFeatures, selection.collector);
-        // Loaded once: the limits are sized from the same module the participants observe.
-        auto const loaded = differential::loadForComparison(module);
+        auto const generated = generatedModules(input, row, selection);
+        auto modules = std::vector<differential::LinkedModule> {};
+        for (auto const& module: generated)
+            modules.push_back({ .name = module.name, .bytes = module.bytes });
+        // Loaded once: the limits are sized from the same modules the participants observe.
+        auto const loaded = differential::loadForComparison(modules);
         if (!loaded)
             return std::unexpected { generatorDivergence(loaded.error()) };
-        auto const runner = selection.participants
-                                ? runnerOf(selection.participants(row.lane), **loaded, row, seed)
-                                : differentialRunnerFor(**loaded, row, selection.engines, seed);
+        auto const runner = differentialRunnerFor(*loaded, row, selection, seed);
         auto const observations = runner.observe(*loaded, seed);
         auto const nans = row.nans == NanPolicy::Canonicalize ? differential::ModuleNans::Canonical
                                                               : differential::ModuleNans::Arbitrary;
-        auto const verdict = runner.compare(module, seed, observations, nans);
+        auto const verdict = runner.compare(modules, seed, observations, nans);
         if (verdict && isFindingFor(generatorModeFor(row, selection.modes, input.seed), *verdict))
             return std::unexpected { differential::Divergence {
                 .participant = "generator",
@@ -109,22 +141,17 @@ namespace
 
 } // namespace
 
-differential::DifferentialRunner differentialRunnerFor(validate::ValidatedModule const& module,
+differential::DifferentialRunner differentialRunnerFor(std::span<differential::LoadedModule const> modules,
                                                        DifferentialLaneRow const& row,
-                                                       EngineSet engines,
+                                                       DifferentialSelection const& selection,
                                                        std::span<std::byte const> seed)
 {
-    return runnerOf(
-        differential::EngineSets[std::to_underlying(engines)].participants(row.lane), module, row, seed);
-}
-
-differential::DifferentialRunner differentialRunnerFor(std::span<std::byte const> module,
-                                                       DifferentialLaneRow const& row,
-                                                       EngineSet engines,
-                                                       std::span<std::byte const> seed)
-{
-    auto participants = differential::EngineSets[std::to_underlying(engines)].participants(row.lane);
-    auto const limits = differential::laneLimitsFor(module, participants, differential::thisBuild().slowdown);
+    auto participants =
+        selection.participants
+            ? selection.participants(row.lane)
+            : differential::EngineSets[std::to_underlying(selection.engines)].participants(row.lane);
+    auto const limits =
+        differential::laneLimitsFor(modules, participants, differential::thisBuild().slowdown);
     return differential::DifferentialRunner {
         std::move(participants), row.lane, limits, differential::interruptionFor(seed), DifferentialObservers
     };
@@ -196,12 +223,24 @@ std::vector<std::byte> differentialModule(DifferentialInput const& input,
                                           FeatureSet compiledFeatures,
                                           differential::ParticipantCollector collector)
 {
-    auto limits = DifferentialGeneratorLimits;
-    limits.maxExtraGlobals = CollectorGenerations[std::to_underlying(collector)].maxExtraGlobals;
-    limits.nans = row.nans;
-    limits.compiledFeatures = compiledFeatures;
-    limits.accessEdges = EngineSetGenerations[std::to_underlying(engines)].accessEdges;
+    auto const limits = generatorLimitsFor(row,
+                                           DifferentialSelection { .engines = engines,
+                                                                   .modes = {},
+                                                                   .participants = {},
+                                                                   .compiledFeatures = compiledFeatures,
+                                                                   .collector = collector });
     return generateModule(input.moduleEntropy, limits, generatorModeFor(row, modes, input.seed));
+}
+
+LinkedPair differentialPair(DifferentialInput const& input,
+                            DifferentialLaneRow const& row,
+                            DifferentialSelection const& selection)
+{
+    auto limits = generatorLimitsFor(row, selection);
+    limits.maxExtraFunctions /= 2;
+    limits.maxExtraGlobals /= 2;
+    return generateLinkedPair(
+        input.moduleEntropy, limits, generatorModeFor(row, selection.modes, input.seed));
 }
 
 std::expected<differential::Verdict, differential::Divergence> runDifferential(
