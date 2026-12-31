@@ -117,7 +117,7 @@ class StoreFactory final: public IRequestStoreFactory
     {
         if (refusal)
             co_return std::unexpected { *refusal };
-        auto context = co_await WasiContext::create(_services, Grants {}, WasiLimits {}, nullptr);
+        auto context = co_await WasiContext::create(_services, Grants {}, limits, nullptr);
         if (!context)
             co_return std::unexpected { StoreRefusal { .reason = "no WASI context" } };
         auto store = std::make_unique<component::api::ComponentStore>(
@@ -134,6 +134,7 @@ class StoreFactory final: public IRequestStoreFactory
 
     std::size_t created = 0;                                   ///< The stores it made.
     std::optional<StoreRefusal> refusal {};                    ///< When set, every store is refused so.
+    WasiLimits limits {};                                      ///< Of every store it makes.
     std::shared_ptr<IRequestLease> lease {};                   ///< Tied to every store it makes.
     std::shared_ptr<isoline::api::Interrupter> interrupter {}; ///< The last store's.
 

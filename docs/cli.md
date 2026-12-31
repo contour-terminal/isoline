@@ -231,7 +231,7 @@ how much that is and how many requests fit. It is the sum of:
 | Calls in progress, with `--engine interpreter` or `reference` | their most, on the heap ([interpreter.md](interpreter.md#calls-frames-and-the-slot-stack)) |
 | Live component values: the strings, lists, streams and futures the host holds for the guest | 16 MiB (`maxLiveValueBytes`) |
 | Handles, and what the host keeps for each | 16,384 handles (`maxHandles`) in at most 1,000 component instances (`maxComponentInstances`): 8 MiB |
-| wasi:http fields, requests and responses | 4 MiB (`maxHttpHostBytes`) |
+| wasi:http fields, requests and responses, those a client or a server sent among them | 4 MiB (`maxHttpHostBytes`) |
 | The GC heap, for a component with a core module that has a struct or an array type | 64 MiB (`maxGcHeapBytes`), of which a guest can use half: a collection copies what lives |
 | Exceptions, for a component with a core module that has a tag | 65,536 exceptions with as many values together (`maxExceptionValues`): 10.7 MiB |
 
@@ -249,7 +249,9 @@ In a release build on x86-64 that is, with the default budget of 4 GiB:
 Not in the count is what a memory or a table takes while it grows: the old storage beside the new until it is copied,
 up to 64 MiB, for one request at a time, and address space reserved ahead of use, up to as much again. Nor are the
 shadow stacks of the fibers where the system enforces them (Intel CET), as much address space as their stacks, nor
-what the component's own instances take: their functions, globals, exports and element segments.
+what the component's own instances take: their functions, globals, exports and element segments. With
+`--allow-connect`, the connections of the client are not in it either: at most 256 for all requests together, each
+with a read buffer of 64 KiB.
 
 ### Threads in a service
 

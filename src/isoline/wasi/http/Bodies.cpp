@@ -11,6 +11,7 @@
 #include <utility>
 
 #include <isoline/wasi/HostFailures.hpp>
+#include <isoline/wasi/WasiContext.hpp>
 
 namespace isoline::wasi::http
 {
@@ -211,11 +212,14 @@ namespace
                 if ((*outcome)->entries().empty())
                     return TrailersResult { std::optional<typed::Own<types::IFields>> {} };
                 auto call = typed::HostCall { context };
+                auto trailers =
+                    chargedFieldsData(fieldsDataOf(**outcome), call.state<WasiContext>().httpBytes());
+                if (trailers == nullptr)
+                    return std::unexpected { hostFailure(WasiHostFailure::HostMemoryExhausted) };
                 auto own = call.adopt<types::IFields>(
                     _environment.type,
-                    std::make_unique<HostFields>(std::make_shared<FieldsData>(fieldsDataOf(**outcome)),
-                                                 FieldsMutability::Immutable,
-                                                 _environment));
+                    std::make_unique<HostFields>(
+                        std::move(trailers), FieldsMutability::Immutable, _environment));
                 if (!own)
                     return std::unexpected { own.error() }; // uncovered(store-refused-own)
                 return TrailersResult { std::optional<typed::Own<types::IFields>> { std::move(*own) } };

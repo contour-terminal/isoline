@@ -53,8 +53,8 @@ class HostByteBudget
     std::atomic<std::size_t> _held { 0 };
 };
 
-/// The bytes one object holds against a budget, given back when it goes. Without a budget (an object the
-/// host made from what a peer sent, bounded by core::http's limits), it counts nothing and refuses nothing.
+/// The bytes one object holds against a budget, given back when it goes. Without a budget (an object no
+/// store's guest holds), it counts nothing and refuses nothing.
 class HostBytesCharge
 {
   public:

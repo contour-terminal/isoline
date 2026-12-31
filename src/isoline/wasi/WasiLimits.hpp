@@ -31,8 +31,9 @@ struct WasiLimits
     uint32_t maxQueuedDatagramOperations =
         64; ///< A UDP socket's sends or receives queued per direction (D4).
     /// The host bytes a store's wasi:http fields, requests and responses hold together (P14b): their lines,
-    /// entries and start-line parts. Each fields is bounded by core::http's head limits, but a guest may make
-    /// any number of them; past this cap a constructor or clone fails and a mutation is refused.
+    /// entries and start-line parts, a peer's as a guest's. Each fields is bounded by core::http's head
+    /// limits, but a guest may make, or be sent, any number of them; past this cap a constructor or clone
+    /// fails, a mutation is refused, and a `send` answers `internal-error` in place of the response.
     std::size_t maxHttpHostBytes = std::size_t { 4 } << 20U;
 };
 

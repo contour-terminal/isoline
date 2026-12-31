@@ -302,6 +302,19 @@ TEST_CASE("Service.refusedStoreStatus")
     CHECK(world.ask(Asked { .target = "/ok" }).status == 503);
 }
 
+// A request whose head does not fit WasiLimits::maxHttpHostBytes never reaches the guest; the next one, in a
+// store of its own, does.
+TEST_CASE("Service.aHeadPastTheStoresHttpBytesIsAnswered500")
+{
+    auto world = ServiceWorld { componentBytes(HttpServiceGuest) };
+    world.stores().limits.maxHttpHostBytes = 4096;
+    auto const wide =
+        world.ask(Asked { .target = "/ok", .fields = { { "x-wide", std::string(8192, 'v') } } });
+    CHECK(wide.status == 500);
+    CHECK_FALSE(reachedHandle(world.log.lines(), "export"));
+    CHECK(world.ask(Asked { .target = "/ok" }).status == 200);
+}
+
 // The lease hears the response's end, with the grace, and outlives the store, which goes once the guest's
 // task ended.
 TEST_CASE("Service.leaseOutlivesStore")

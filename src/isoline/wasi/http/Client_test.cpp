@@ -22,6 +22,8 @@
 #include <variant>
 #include <vector>
 
+#include <isoline/wasi/HostBytes.hpp>
+#include <isoline/wasi/WasiContext.hpp>
 #include <isoline/wasi/http/HostClient.hpp>
 #include <isoline/wasi/http/testing/ClientWorld.hpp>
 
@@ -242,6 +244,85 @@ TEST_CASE("Client.keepAliveAcrossRequests")
     CHECK(world.dialler.dialled.size() == 1);
     CHECK(server.accepts == 1);
     CHECK(server.seen.size() == 2);
+}
+
+TEST_CASE("Client.keptResponsesAreCountedAgainstTheStoresHttpBytes")
+{
+    // A response's head outlives its connection, which goes back to the pool once the body ended: only
+    // WasiLimits::maxHttpHostBytes bounds how many of them a guest keeps, and how often it clones one's
+    // fields.
+    constexpr auto Lines = std::size_t { 8 };
+    constexpr auto LineBytes = std::size_t { 4096 };
+    constexpr auto MostKept = isoline::wasi::WasiLimits {}.maxHttpHostBytes / (Lines * LineBytes);
+    auto world = ClientWorld {};
+    auto reply = Reply {};
+    for (auto const line: std::views::iota(std::size_t { 0 }, Lines))
+        reply.fields.emplace_back("x-" + std::to_string(line), std::string(LineBytes, 'v'));
+    auto server = TestServer { world.loop, reply };
+
+    using Response = typed::Own<isoline::wasi::generated::http::types::IResponse>;
+    auto kept = std::vector<Response> {};
+    auto refusal = std::optional<ErrorCode> {};
+    for ([[maybe_unused]] auto const round: std::views::iota(std::size_t { 0 }, MostKept + 1))
+    {
+        auto response = world.send(world.get(loopbackAuthority(server.port())));
+        if (!response)
+        {
+            refusal = response.error();
+            break;
+        }
+        kept.push_back(std::move(*response));
+    }
+    REQUIRE(refusal.has_value());
+    CHECK(ClientWorld::labelOf(*refusal) == "internal-error");
+    // Close to the cap, so that it is the heads' bytes that are counted.
+    CHECK(kept.size() > MostKept * 9 / 10);
+
+    // A clone of what a peer sent is refused as well.
+    auto call = world.call();
+    auto const& types = world.host().resourceTypes();
+    auto* const response =
+        call.object<isoline::wasi::generated::http::types::IResponse>(types.httpTypesResponse, kept.front());
+    REQUIRE(response != nullptr);
+    auto const headers = response->getHeaders(call);
+    REQUIRE(headers.has_value());
+    auto* const fields =
+        call.object<isoline::wasi::generated::http::types::IFields>(types.httpTypesFields, *headers);
+    REQUIRE(fields != nullptr);
+    CHECK_FALSE(fields->clone(call).has_value());
+
+    // One that is gone makes room for the next.
+    CHECK(world.read(kept.back()).status == 200);
+    CHECK(world.send(world.get(loopbackAuthority(server.port()))).has_value());
+}
+
+TEST_CASE("Client.aResponseWithoutRoomInTheStoresHttpBytesIsAnError")
+{
+    auto world = ClientWorld {};
+    auto server = TestServer { world.loop, Reply {} };
+    auto call = world.call();
+    auto const& budget = call.state<isoline::wasi::WasiContext>().httpBytes();
+    REQUIRE(budget->held() == 0);
+    auto first = world.send(world.get(loopbackAuthority(server.port())));
+    REQUIRE(first.has_value());
+    auto const needed = budget->held();
+    CHECK(world.read(*first).status == 200);
+    REQUIRE(budget->held() == 0);
+
+    // Its fields alone would fit where the object the guest holds does not; with one byte too few for both,
+    // the fields do not fit beside it. Nothing of a refused response stays counted.
+    auto others = isoline::wasi::HostBytesCharge { budget };
+    for (auto const room: { sizeof(HostResponse) - 1, needed - 1 })
+    {
+        CAPTURE(room, needed);
+        REQUIRE(others.resize(budget->cap() - room) == isoline::wasi::BudgetAnswer::Taken);
+        auto const refused = world.send(world.get(loopbackAuthority(server.port())));
+        CHECK(ClientWorld::caseOf(refused) == "internal-error");
+        CHECK(budget->held() == budget->cap() - room);
+    }
+    CHECK(server.seen.size() == 3);
+    REQUIRE(others.resize(budget->cap() - needed) == isoline::wasi::BudgetAnswer::Taken);
+    CHECK(world.send(world.get(loopbackAuthority(server.port()))).has_value());
 }
 
 TEST_CASE("Tls.withoutTlsBuildIsConfigurationError")

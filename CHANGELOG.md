@@ -50,6 +50,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
   serve then exits 125 before it listens: the least is 140 MiB with compiled code, 391 MiB with `--mode deterministic`,
   209 MiB with the interpreter and 196 MiB with the reference interpreter; 64 MiB more for a component that uses the GC
   heap, and 11 MiB more for one that throws exceptions.
+- **The headers a peer sent count against `maxHttpHostBytes`** (4 MiB for each store), as the guest's own do: those of
+  the request, of the responses to its own requests, of trailers, and every clone of them. A guest could keep any number.
+  Past the limit `send` answers `internal-error`, and a clone traps.
 - **`isoline serve` no longer crashes when it is stopped while a request waits for a store**
   (`--max-concurrent-requests`, `--memory-budget`). Such a request may still be served within `--drain-timeout`, and is
   refused after it.

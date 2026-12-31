@@ -13,6 +13,7 @@
 #include <isoline/runtime/Interrupt.hpp>
 #include <isoline/wasi/LoopTurn.hpp>
 #include <isoline/wasi/StoreThread.hpp>
+#include <isoline/wasi/WasiContext.hpp>
 #include <isoline/wasi/generated/BoundFunctions.hpp>
 #include <isoline/wasi/http/Bodies.hpp>
 #include <isoline/wasi/http/WasiHttp.hpp>
@@ -410,16 +411,25 @@ namespace
             return HandleStart::Refused; // uncovered(handler-checked-at-load)
         auto context = api::HostComponentContext { *run.store.store };
         auto call = typed::HostCall { context };
+        // Held by the guest as long as it likes, and cloned as often: charged as what it makes itself.
+        auto const& budget = call.state<WasiContext>().httpBytes();
+        auto line = requestLineOf(request.head);
+        auto charge = HostBytesCharge { budget };
+        auto headers = charge.resize(requestHeldBytes(line)) == BudgetAnswer::Taken
+                           ? chargedFieldsData(fieldsDataOf(request.head.fields), budget)
+                           : nullptr;
+        if (headers == nullptr)
+            return HandleStart::Refused;
         auto own = call.adopt<types::IRequest>(
             http.host().resourceTypes().httpTypesRequest,
             std::make_unique<HostRequest>(
-                requestLineOf(request.head),
-                std::make_shared<FieldsData>(fieldsDataOf(request.head.fields)),
+                std::move(line),
+                std::move(headers),
                 nullptr,
                 IncomingBody { .reader =
                                    std::shared_ptr<core::http::IBodyReader> { std::move(request.body) } },
                 http.environment(),
-                HostBytesCharge {})); // A peer's: bounded by core::http's limits.
+                std::move(charge)));
         if (!own)
             return HandleStart::Refused; // uncovered(store-refused-own)
         auto arguments = instance.argumentsFor(**function);

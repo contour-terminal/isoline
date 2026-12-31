@@ -12,6 +12,7 @@
 
 #include <isoline/wasi/HostFailures.hpp>
 #include <isoline/wasi/StoreThread.hpp>
+#include <isoline/wasi/WasiContext.hpp>
 #include <isoline/wasi/http/Bodies.hpp>
 
 namespace isoline::wasi::http
@@ -211,14 +212,24 @@ core::async::Task<typed::HostResult<SendAnswer>> HostClient::send(typed::HostCal
     if (body->result)
         body->result->resolve(BodyResult { typed::Unit {} });
     auto resumed = typed::HostCall { context };
+    // The guest may keep any number of responses, long after their connections went back to the pool.
+    auto const& budget = resumed.state<WasiContext>().httpBytes();
+    auto charge = HostBytesCharge { budget };
+    auto headers = charge.resize(sizeof(HostResponse)) == BudgetAnswer::Taken
+                       ? chargedFieldsData(fieldsDataOf(sent->head.fields), budget)
+                       : nullptr;
+    if (headers == nullptr)
+        co_return SendAnswer { std::unexpect,
+                               errorOf(core::http::HttpErrorCode::InternalError,
+                                       "the store's fields, requests and responses hold too many bytes") };
     auto own = resumed.adopt<types::IResponse>(
         _host->resourceTypes().httpTypesResponse,
         std::make_unique<HostResponse>(
             sent->head.status,
-            std::make_shared<FieldsData>(fieldsDataOf(sent->head.fields)),
+            std::move(headers),
             IncomingBody { .reader = std::shared_ptr<core::http::IBodyReader> { std::move(sent->body) } },
             _environment,
-            HostBytesCharge {})); // A peer's: bounded by core::http's limits.
+            std::move(charge)));
     if (!own)
         co_return std::unexpected { own.error() }; // uncovered(store-refused-own)
     co_return SendAnswer { std::move(*own) };
