@@ -179,7 +179,7 @@ namespace
         enum class Sort : uint8_t
         {
             Frame,    ///< The frame's function.
-            Function, ///< One that a type is in.
+            Function, ///< One that a type or a function is in.
             Type,
             Namespace,
         };
@@ -189,7 +189,7 @@ namespace
         Origin origin = Origin::OfTheUnit;     ///< How the search came to the type.
         std::vector<std::string_view> path {}; ///< That of a namespace; empty for what is in none.
         std::optional<std::vector<std::string>> object {}; ///< Meaning::object of the members of a type.
-        std::optional<dwarf::Entry> inner {};              ///< The type in a Function.
+        std::optional<dwarf::Entry> inner {};              ///< What is in a Function; always set for one.
     };
 
     /// `using namespace`: the names of one namespace count as if they were in another one, around both.
@@ -572,7 +572,8 @@ namespace
             return nameOf(declarationOf(argument)) == This;
         };
         auto const object = std::ranges::find_if(_own.arguments, isThis);
-        auto scope = _index->scopeOf(declarationOf(_frame->scope));
+        auto const function = declarationOf(_frame->scope);
+        auto scope = _index->scopeOf(function);
         using Path = std::optional<std::vector<std::string>>;
         // Where the object of the next type is; a lambda may have captured that of the type it is written in.
         auto next = object != _own.arguments.end() ? Path { std::in_place } : Path {};
@@ -585,7 +586,8 @@ namespace
                                 .object = next });
             next.reset();
         }
-        auto inner = std::optional<dwarf::Entry> {};
+        // GNU C and Fortran have functions in functions: then it is no type, but the frame's own function.
+        auto inner = function;
         auto captured = Path {};
         auto isFirst = true;
         for ([[maybe_unused]] auto const step: std::views::iota(0, MostScopes))
@@ -1070,7 +1072,7 @@ namespace
         auto const all = everythingIn(*level.entry, &_meter);
         if (all.extent == SearchExtent::Partly)
             result.miss("the function around this one cannot be read to its end");
-        // What is declared behind the type in it is not what that means.
+        // What is declared behind the type or the function in it is not what that means.
         auto const lineOf = [](dwarf::Entry const& entry) {
             return saidNumber(entry, At::DeclLine);
         };

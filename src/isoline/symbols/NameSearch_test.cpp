@@ -1464,6 +1464,33 @@ TEST_CASE("NameSearch.aTypeInAFunctionSeesWhatTheFunctionHas", "[symbols]")
     CHECK(searched.shown("Beside::shared", unknown) == "?8");
 }
 
+TEST_CASE("NameSearch.aFunctionInAFunctionSeesWhatIsDeclaredBeforeIt", "[symbols]")
+{
+    // GNU C and Fortran have such functions; no type is between the two.
+    auto made = Description {};
+    auto const integer = made.integer();
+    constant(made, "before", integer, 1);
+    constant(made, "later", integer, 1);
+    made.begin(Tag::Subprogram, { named("around") });
+    made.add(Tag::FormalParameter, { named("argument"), ofType(integer) });
+    made.add(Tag::Variable, { named("before"), ofType(integer), onLine(5), negative(At::ConstValue, 2) });
+    made.add(Tag::Variable, { named("later"), ofType(integer), onLine(11), negative(At::ConstValue, 3) });
+    auto const nested = made.begin(Tag::Subprogram, { named("nested"), onLine(10) });
+    // A second one in it: what counts in the outer one is the line of the function that is directly in it.
+    auto const innermost = made.add(Tag::Subprogram, { named("innermost"), onLine(12) });
+    made.end();
+    made.end();
+    auto searched = Searched { made };
+
+    for (auto const function: { nested, innermost })
+    {
+        CAPTURE(function);
+        CHECK(searched.find("argument", function).detail.contains("whose frame is not known"));
+        CHECK(searched.shown("before", function) == "?2");
+        CHECK(searched.shown("later", function) == "1");
+    }
+}
+
 TEST_CASE("NameSearch.aTypeWithoutANameIsNoLambdaUnlessItIsCalled", "[symbols]")
 {
     auto made = Description {};
