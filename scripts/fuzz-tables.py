@@ -267,6 +267,11 @@ def libFuzzerFlags(row):
     return flags
 
 
+def dictionaryFlags(row):
+    """@p row's -dict, its file from the root of the source tree, where fuzz.yml starts it."""
+    return [] if row["dictionary"] == "-" else [f"-dict=tests/fuzz/dictionaries/{row['dictionary']}.dict"]
+
+
 def runLines(rows, kinds, machine, runs="all", trees="all"):
     """The runs of @p rows fuzz.yml fuzzes on host @p machine: the smoke rows, or the rows @p runs names, of the
     trees @p trees names. One line per run, as the module's docstring says."""
@@ -291,7 +296,7 @@ def runLines(rows, kinds, machine, runs="all", trees="all"):
         asan = "" if row["asan-options"] == "-" else row["asan-options"]
         lane = "" if row["lane"] == "-" else row["lane"]
         lines.append("|".join((row["row"], row["target"], row["inputs"], row["max-len"], lane, asan, tree,
-                               " ".join(libFuzzerFlags(row)), " ".join(sourceSeeds(row)))))
+                               " ".join([*libFuzzerFlags(row), *dictionaryFlags(row)]), " ".join(sourceSeeds(row)))))
     return lines
 
 

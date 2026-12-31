@@ -936,6 +936,12 @@ if(Python3_Interpreter_FOUND)
     add_test(NAME fuzz-build-kinds-table
              COMMAND "${Python3_EXECUTABLE}" -I "${PROJECT_SOURCE_DIR}/scripts/build-kinds_test.py")
     set_tests_properties(fuzz-targets-table fuzz-build-kinds-table PROPERTIES LABELS lint)
+    # The dictionaries the table's rows name are what the readers' own tables say.
+    add_test(NAME fuzz-dictionaries-current
+             COMMAND "${Python3_EXECUTABLE}" -I "${PROJECT_SOURCE_DIR}/scripts/make-fuzz-dictionaries.py" --check)
+    add_test(NAME make-fuzz-dictionaries-selftest
+             COMMAND "${Python3_EXECUTABLE}" -I "${PROJECT_SOURCE_DIR}/scripts/make-fuzz-dictionaries_test.py")
+    set_tests_properties(fuzz-dictionaries-current make-fuzz-dictionaries-selftest PROPERTIES LABELS lint)
     # OSS-Fuzz's build of them (docs/fuzzing.md, "OSS-Fuzz"): each row's fuzzer, options and seed corpus.
     add_test(NAME oss-fuzz-selftest
              COMMAND "${Python3_EXECUTABLE}" -I "${PROJECT_SOURCE_DIR}/scripts/oss-fuzz_test.py")

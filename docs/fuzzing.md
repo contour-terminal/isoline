@@ -385,6 +385,24 @@ reads the others.
   overwrites a file. Minimize a finding with `tests/fuzz/shrink-predicate.py` (its docstring has the command
   line; `ISOLINE_ENGINES=guard-pages` for a guard-page finding).
 
+### Dictionaries
+
+A target that reads a format starts with its words: a row's `dictionary` column names a file of
+`tests/fuzz/dictionaries/`, which `fuzz.yml`, a campaign and the OSS-Fuzz build give libFuzzer as `-dict`.
+
+| Dictionary | Words | Rows |
+|---|---|---|
+| `wasm-binary` | The preambles of a module and a component, the section ids and every opcode | `load`, `compile`, `component-decode` |
+| `wasm-text` | The text format's keywords and instructions | `text` |
+| `component-text` | Those and the component model's keywords | `component-text` |
+| `wit` | WIT's keywords and punctuation | `wit-reader`, `wit-generator` |
+
+`scripts/make-fuzz-dictionaries.py` writes them from the tables the readers themselves use (`Opcodes.def`,
+`Keywords.hpp` and their like), so nothing in them is typed by hand. After a change to such a table, run it and commit
+what it writes: the lint `fuzz-dictionaries-current` fails until then.
+
+### Where a run's files go
+
 `out/` is never committed. Use this layout:
 
 | Path | What |
