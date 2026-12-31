@@ -434,8 +434,8 @@ interleaved rounds after two warm-ups): compile time unchanged, a median of 1'01
 ### A loop's poll in three instructions (issue #576, 2026-12-30)
 
 A loop's back edge polls with 3 instructions instead of 4 ([compiler.md](compiler.md#the-poll-fast-path)). The tightest
-loops, the bare context slot accesses, now tie with Wasmtime 50.0.3. M1 Max, Release (Apple Clang), the poll of `cbf44c310` before
-and that of `bd28aa727` after, `measure.py run --benchmark context-slots --runs 15`; ns per iteration:
+loops, the bare context slot accesses, now tie with Wasmtime 50.0.3 on arm64. M1 Max, Release (Apple Clang), the poll of
+`cbf44c310` before and that of `bd28aa727` after, `measure.py run --benchmark context-slots --runs 15`; ns per iteration:
 
 | loop | before | after | Wasmtime | after / Wasmtime | instructions / cycles before | after | Wasmtime |
 |---|---:|---:|---:|---:|---:|---:|---:|
@@ -447,17 +447,25 @@ and that of `bd28aa727` after, `measure.py run --benchmark context-slots --runs 
 
 The ratios are the range of four undisturbed series (the fourth after a rebase, with nothing else changed), the
 instructions and cycles macOS's counters (median of 7 and 5 interleaved rounds), not callgrind's. The load average was
-11 to 23.
+11 to 25.
 
 **The bars for `get` and `getset`** are a tie, not a win:
 
-- no more instructions than Wasmtime's, in whole instructions, which `measure.py check` enforces;
+- no more instructions than Wasmtime's, in whole instructions, which `measure.py check` enforces, for `getset` on arm64
+  only;
 - at most Wasmtime's time plus the measured spread, the larger of the two rows' A/A spreads, which `measure.py run`
   reports. A spread of 2 % or more judges nothing.
 
 By time, six of the eight series held. Two missed: `get` at 1.008 with a spread of 0.005, and `getset` at 1.002 with
 one of 0.001. An A/A spread of two medians is often below 0.2 %, less than two equal loops differ by from one series
 to the next, so a miss of a few tenths of a percent says little, and the instruction bar is the one to rely on.
+
+**On x86-64 `getset` takes 9 instructions against Wasmtime's 7**, and `get` 8 in both. These are read from the code
+both compilers generate, not run or timed. Wasmtime makes the read, the change and the write of the slot one `xor` of
+memory. Isoline has no such fold, as the stack frames of wasi-sdk's code keep the new value in a local too, where it
+does not apply: of the 42 places in this guest, only this loop's would gain ([the
+design](superpowers/specs/2026-12-30-back-edge-poll-design.md#bars)). `check` reports that bar on x86-64 and does not
+enforce it.
 
 Core guests, after over before, `isoline run --invoke run` at n and 2n, the difference; median of paired rounds with
 the quartiles:
@@ -520,11 +528,12 @@ counts of iterations, median of 5 pairs), not by callgrind:
   are timed as above, on a component whose two threads each run a loop of `thread.yield`.
 
 `measure.py check` counts the same loops under callgrind, and fails where the component's `sin` or `malloc` + `free`
-takes more than 1.10 times the core module's instructions, or `get` or `getset` more than Wasmtime's. No count is pinned yet
-(`contextSlots` in `benchmarks/component/baseline-instructions.json`): callgrind does not run on macOS, and `check`
-prints the counts to pin where it does. It cannot see a loop that became slower at the same count: on arm64, a get by
-`ldr w` in place of `ldr x` makes `getset` seven times slower and changes no count. Only `run`, which times, shows that.
-x86-64 is not measured.
+takes more than 1.10 times the core module's instructions, or `get`, or on arm64 `getset`, more than Wasmtime's. No CI
+job judges the last two yet: the `linux-arm64` job's CTest run includes `check`, but fetches no Wasmtime. And no count
+is pinned (`contextSlots` in `benchmarks/component/baseline-instructions.json`): callgrind does not run on macOS, and
+`check` prints the counts to pin where it does. It cannot see a loop that became slower at the same count: on arm64, a
+get by `ldr w` in place of `ldr x` makes `getset` seven times slower and changes no count. Only `run`, which times,
+shows that. x86-64 is not measured.
 
 ### Context slots (issue #576, 2026-12-29): the baseline, before inline access
 

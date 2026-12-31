@@ -551,15 +551,15 @@ class ContextSlotsTest(unittest.TestCase):
         self.assertEqual(largest, {"core": 2**31 - 1, "component": 2**31 - 1})
         self.assertAlmostEqual(times["get"]["wasmtime-component"]["per_call"], 0.2e-9, delta=1e-13)
 
-    def check(self, count, pins=None, contextSlots=None):
-        """(status, output) of a check of an aarch64 tree, whose loops count as count(label) says, against pins, the
-        baseline's contextSlots.instructions, or against a whole contextSlots."""
+    def check(self, count, pins=None, contextSlots=None, architecture="aarch64"):
+        """(status, output) of a check of a tree for architecture, whose loops count as count(label) says, against
+        pins, the baseline's contextSlots.instructions, or against a whole contextSlots."""
         slots = {"instructions": pins or {}} if contextSlots is None else contextSlots
         with (unittest.mock.patch.object(measure, "tablesOf", lambda tree: {}),
               unittest.mock.patch.object(measure, "measureCells", lambda *_: {}),
               unittest.mock.patch.object(measure, "pinsSkipReason", lambda *_: "another compiler"),
               unittest.mock.patch.object(measure, "compilerOf", lambda tree: ""),
-              unittest.mock.patch.object(measure, "architectureOf", lambda tree: "aarch64"),
+              unittest.mock.patch.object(measure, "architectureOf", lambda tree: architecture),
               tempfile.TemporaryDirectory() as scratch):
             path = pathlib.Path(scratch) / "baseline.json"
             path.write_text(measure.json.dumps({**baselineOf({}), "contextSlots": slots}))
@@ -608,6 +608,33 @@ class ContextSlotsTest(unittest.TestCase):
                     self.assertIn(f"enforced: {loop}: {'missed' if expected else 'held'}: isoline-component / "
                                   f"wasmtime-component {component / 8:.3f} in instructions (the bar: at most 1.00, in "
                                   "whole instructions)", output)
+
+    def testABarIsEnforcedOnItsProcessorsAlone(self):
+        # (loop, processor, the component's instructions, the other runners' 7, the line, the check's status): on x86-64
+        # getset takes more than Wasmtime's, by which a check there does not fail.
+        rows = [
+            ("get", "aarch64", 9.0, "enforced: get: missed", 1),
+            ("get", "x86_64", 9.0, "enforced: get: missed", 1),
+            ("get", "x86_64", 7.0, "enforced: get: held", 0),
+            ("getset", "aarch64", 9.0, "enforced: getset: missed", 1),
+            ("getset", "x86_64", 9.0, "reported: getset: missed: isoline-component / wasmtime-component 1.286", 0),
+            ("getset", "x86_64", 7.0, "reported: getset: held", 0),
+            ("sin", "x86_64", 9.0, "enforced: sin: missed", 1),
+            ("malloc", "x86_64", 9.0, "enforced: malloc: missed", 1),
+        ]
+        for loop, architecture, component, line, expected in rows:
+            with self.subTest(loop=loop, architecture=architecture, component=component):
+                counted = f"context-slots.{loop}.isoline-component"
+                status, output = self.check(lambda label: component if label == counted else 7.0,
+                                            architecture=architecture)
+                self.assertEqual(status, expected)
+                self.assertIn(line, output)
+
+    def testEveryBarNamesProcessorsWithACodeGenerator(self):
+        for bar in measure.CONTEXT_SLOT_BARS:
+            with self.subTest(bar=bar.phase):
+                self.assertTrue(bar.enforcedOn)
+                self.assertLessEqual(set(bar.enforcedOn), set(measure.CONTEXT_SLOT_PROCESSORS))
 
     def testACheckSaysWhatItCannotJudge(self):
         # Without Wasmtime a check counts no row of it: its two bars are said not to be judged, and fail nothing.

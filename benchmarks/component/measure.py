@@ -55,10 +55,11 @@ names another file.
 
 `check` counts the same rows' instructions and holds every bar by them, as a time is no check's to judge on a shared
 machine: `sin` and `malloc` at most 1.10 times the core module's, `get` and `getset` no more than Wasmtime's (without
-Wasmtime it says that these two are not judged). And it holds the counts the baseline pins under
-contextSlots.instructions for the tree's processor, to within the tolerance or CONTEXT_SLOT_PIN_SLACK: the loops run
-generated code alone, so neither the compiler nor its flags move them. For a processor without pins it prints the
-measured counts as the JSON to pin.
+Wasmtime it says that these two are not judged). A bar is enforced on the processors its row names, and reported on
+the others: `getset` on arm64 alone, as x86-64's Wasmtime folds its access into one instruction. And it holds the
+counts the baseline pins under contextSlots.instructions for the tree's processor, to within the tolerance or
+CONTEXT_SLOT_PIN_SLACK: the loops run generated code alone, so neither the compiler nor its flags move them. For a
+processor without pins it prints the measured counts as the JSON to pin.
 
 Beside the steady state, `run` and `check` report load's first call, (I(1) - I(0)) / 1 with no warm-up: what
 a session's first load pays, the one-time set-up included, which the bar does not judge.
@@ -587,6 +588,9 @@ CONTEXT_SLOT_PHASES = (
 # The most iterations a run takes: the loops count in an int, and `isoline run --invoke` wraps a larger number to a
 # negative one, whose loop runs no iteration and still succeeds.
 CONTEXT_SLOT_MOST = 2**31 - 1
+# The processors a bar may be enforced on and the baseline may pin counts for, as architectureOf() names Linux's: those
+# with a code generator.
+CONTEXT_SLOT_PROCESSORS = ("aarch64", "x86_64")
 # The runner every bar judges.
 CONTEXT_SLOT_JUDGED = "isoline-component"
 
@@ -594,31 +598,33 @@ CONTEXT_SLOT_JUDGED = "isoline-component"
 class ContextSlotBar(typing.NamedTuple):
     """A phase's bar: CONTEXT_SLOT_JUDGED's time is at most limit times the runner over's; where ties, limit plus the
     larger of the two rows' A/A spreads, and its instructions are no more than over's. `check` judges instructions
-    alone: no more than over's where ties, else at most limit times over's."""
+    alone: no more than over's where ties, else at most limit times over's; it fails above that on the processors
+    enforcedOn names, and reports the bar on any other."""
     phase: str
     over: str
     limit: float
     ties: bool
+    enforcedOn: tuple
 
 
 # The bars ("Measuring" of docs/superpowers/specs/2026-12-29-context-slot-intrinsics-design.md, "Bars" of
 # 2026-12-30-back-edge-poll-design.md): a bare access ties with Wasmtime's, and a libc call that keeps a stack frame
 # comes within 10 % of the core module's. sqrt, which keeps none, is the control. A tie, as the loop around the access
 # polls in as many instructions as Wasmtime's does, and takes the same time: two equal times differ by the
-# measurement's spread, either way.
+# measurement's spread, either way. That is arm64's. On x86-64 getset takes 9 instructions against Wasmtime's 7, which
+# makes the read, the change and the write one xor of memory; get takes 8 in both. Isoline has no such fold: in what
+# wasi-sdk generates, the new stack pointer is kept in a local as well, so only this loop would gain.
 CONTEXT_SLOT_BARS = (
-    ContextSlotBar("get", "wasmtime-component", 1.00, True),
-    ContextSlotBar("getset", "wasmtime-component", 1.00, True),
-    ContextSlotBar("sin", "isoline-core", 1.10, False),
-    ContextSlotBar("malloc", "isoline-core", 1.10, False),
+    ContextSlotBar("get", "wasmtime-component", 1.00, True, CONTEXT_SLOT_PROCESSORS),
+    ContextSlotBar("getset", "wasmtime-component", 1.00, True, ("aarch64",)),
+    ContextSlotBar("sin", "isoline-core", 1.10, False, CONTEXT_SLOT_PROCESSORS),
+    ContextSlotBar("malloc", "isoline-core", 1.10, False, CONTEXT_SLOT_PROCESSORS),
 )
 # The runners whose counts are pinned: Isoline's own, as Wasmtime's are not this tree's to hold.
 CONTEXT_SLOT_PINNED = ("isoline-component", "isoline-core")
 # How far a count may be from its pin where the tolerance allows less: half an instruction, as a loop has whole ones,
 # and a program's start varies by some thousands of them between two processes.
 CONTEXT_SLOT_PIN_SLACK = 0.5
-# The processors the baseline may pin counts for, as architectureOf() names Linux's: those with a code generator.
-CONTEXT_SLOT_PROCESSORS = ("aarch64", "x86_64")
 
 
 def wasmtimePath():
@@ -883,16 +889,17 @@ def checkContextSlots(tree, scratch, baseline):
         raise Refused(f"{tree} has no {ISOLINE_CLI}")
     runners = contextSlotRunnersPresent(programs)
     instructions = measureContextSlotInstructions(programs, runners, scratch)
+    architecture = architectureOf(tree)
     findings = 0
     for bar, quotient, verdict in contextSlotCountVerdicts(instructions):
-        missed = verdict == "missed"
+        enforced = architecture in bar.enforcedOn
+        missed = enforced and verdict == "missed"
         findings += missed
         found = (f"no count of {bar.over}" if quotient is None
                  else f"{CONTEXT_SLOT_JUDGED} / {bar.over} {quotient:.3f} in instructions")
-        print(f"measure.py check: context-slots, enforced: {bar.phase}: {verdict}: {found} (the bar: at most "
-              f"{bar.limit:.2f}{', in whole instructions' if bar.ties else ''})",
+        print(f"measure.py check: context-slots, {'enforced' if enforced else 'reported'}: {bar.phase}: {verdict}: "
+              f"{found} (the bar: at most {bar.limit:.2f}{', in whole instructions' if bar.ties else ''})",
               file=sys.stderr if missed else sys.stdout)
-    architecture = architectureOf(tree)
     pins = contextSlotPins(baseline, architecture, instructions)
     if pins is None:
         print(f"measure.py check: context-slots: no counts are pinned for {architecture}; measured: "

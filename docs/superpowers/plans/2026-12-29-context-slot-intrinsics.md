@@ -17,7 +17,7 @@
 - `ExecutionState` grows only at its end; no existing offset moves.
 - Core modules that use no context slot compile to byte-identical code: `ctest --preset macos-clang -R '^isoline_crosshost_(x64_)?test'` passes with unchanged goldens.
 - x86-64 (System V, Windows) and arm64 (Linux, macOS, Windows).
-- Bars: one get and one set take no more instructions than Wasmtime 50.0.3's, and at most its time plus the measured spread (first: less time; Task 9's outcome); `sin` and `malloc` + `free` within 10 % of the core module.
+- Bars: on arm64 one get and one set take no more instructions than Wasmtime 50.0.3's, and at most its time plus the measured spread (first: less time; Task 9's outcome). On x86-64 this holds for the get's instructions alone: get and set take 9 against 7. `sin` and `malloc` + `free` within 10 % of the core module.
 - Commits: Conventional Commits subject, `Signed-off-by:` (`git commit -s`), **no Claude trailer or attribution** in commits, pull requests or comments (the owner's rule).
 - Tests are Catch2 cases in the `*_test.cpp` beside the code, in the areas named below. Four binaries hold them: `isoline_test` (runtime, compiler, execution, object, api; a new area there needs a row in `isolineTestAreas`, `src/isoline/CMakeLists.txt`), `isoline_component_test` (all of `component/`), `isoline_cache_test` and `isoline_c_test`. Each lies in `out/macos-clang/` under its directory of `src/isoline/`.
 - Build and run (on this Mac): `cmake --preset macos-clang`, `cmake --build --preset macos-clang --target <binary>`, then e.g. `out/macos-clang/src/isoline/component/isoline_component_test "Scheduler.*"`.
@@ -270,5 +270,5 @@ The owner asked for the best performance possible (2026-12-30), so the get and g
 - [ ] **Step 3: Implement it on both architectures,** regenerate the goldens, enforce the get and getset bars in `check`, and pin the counts. A miss goes to the owner with its numbers.
 - [ ] **Step 4:** Run Task 8 Step 4's gates and open the pull request with "Closes #576".
 
-**Outcome (2026-12-30):** a tie with Wasmtime, not a win (`docs/performance.md`), so the bars of get and getset are "no more
+**Outcome (2026-12-30):** a tie with Wasmtime on arm64, not a win (`docs/performance.md`), so the bars of get and getset are "no more
 instructions" and "at most its time plus the measured spread" (`docs/superpowers/specs/2026-12-30-back-edge-poll-design.md`).

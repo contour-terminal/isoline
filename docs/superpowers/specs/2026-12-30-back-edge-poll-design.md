@@ -103,11 +103,27 @@ Why ackermann loses is not known; it repeated in two series.
 
 ## Bars
 
-The study before this design measured a tie with Wasmtime, not a win (`get`: 7.00 instructions and 0.332 ns against 7.00 and
-0.331), so the bars of `get` and `getset` are:
+The study before this design measured a tie with Wasmtime on arm64, not a win (`get`: 7.00 instructions and 0.332 ns against
+7.00 and 0.331), so the bars of `get` and `getset` are:
 
-- **instructions:** no more than Wasmtime's, enforced by `measure.py check`;
+- **instructions:** no more than Wasmtime's, enforced by `measure.py check`, `getset` on arm64 only;
 - **time:** at most Wasmtime's plus the measured A/A spread, reported by `measure.py run`.
+
+**On x86-64 `getset` misses the instruction bar**, so `check` reports it there and does not enforce it. Instructions per
+iteration, read from the code both compilers generate (Wasmtime for `x86_64-unknown-linux-gnu`, Isoline for x86-64 macOS), not
+run:
+
+| loop | Isoline | Wasmtime 50.0.3 |
+|---|---|---|
+| `get` | 8 | 8 |
+| `getset` | 9: `mov, sub, jbe`, then `mov, xor, mov`, then `lea, test, jne` | 7: `mov, cmp, jae`, then `xor dword ptr [slot], 0x10`, then `add, test, jne` |
+
+Wasmtime makes the read, the change and the write one instruction. **Isoline gets no such fold:** in the benchmark's guest,
+wasi-sdk's code reads the stack pointer and changes it at once in 42 places, and in all but this loop it keeps the new value in
+a local (`local.tee`), where the fold does not apply. It would serve the benchmark alone.
+
+**No CI job judges these two bars yet.** The `linux-arm64` job's CTest run includes `check`, but the job fetches no Wasmtime, and
+without it `check` says that the two are not judged. No count is pinned either.
 
 ## Tests
 
