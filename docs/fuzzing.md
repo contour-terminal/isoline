@@ -1066,3 +1066,131 @@ for load and text), the same values as each target's `-h`.
 
 The unit run of every other build replays the committed inputs through each target's replay main, and
 `isoline_fuzz_tools_test` runs the tools with `-h`, an unknown option and Ctrl+C.
+
+## OSS-Fuzz
+
+[OSS-Fuzz](https://google.github.io/oss-fuzz/) builds a project's fuzz targets in its own images, with its own flags
+and engine, and runs them on its own machines. This repository holds what such a build needs. Isoline is not
+submitted: that waits for the owner, whose contact address it takes ("The project's files" below).
+
+### The build
+
+`scripts/oss-fuzz-build.sh` is what the project's `build.sh` calls. It reads the variables OSS-Fuzz sets (`CC`, `CXX`,
+`CFLAGS`, `CXXFLAGS`, `LIB_FUZZING_ENGINE`, `SANITIZER`, `WORK`, `OUT`), configures with `ISOLINE_OSS_FUZZ=ON`, builds
+the target `isoline_oss_fuzz` and stages the fuzzers into `$OUT`. Under `ISOLINE_OSS_FUZZ`
+(`cmake/IsolineOssFuzz.cmake`):
+
+- the compiler gets OSS-Fuzz's flags and no warning, sanitizer or coverage flag of ours. The one flag Isoline adds is
+  `-ffp-contract=off`, which its float semantics need;
+- every fuzz target links what `LIB_FUZZING_ENGINE` names;
+- `ISOLINE_SANITIZE` is read from `CXXFLAGS`, since the fiber switch's hooks and the guard-page target depend on it;
+  setting it, or another switch that decides flags (`ISOLINE_WERROR`, `ISOLINE_COVERAGE`), is a configure error.
+
+The build downloads core-cpp, its libunicode, the Unicode data and Catch2, so it needs the network.
+
+### What `$OUT` holds
+
+OSS-Fuzz starts a fuzzer by its file alone, so a row's participants, lane and features cannot come from a command line
+or the environment. `scripts/oss-fuzz.py stage` therefore makes each row of the fuzz-target table a fuzzer of its own,
+`isoline_<row>_fuzzer` with `_` for `-`, a copy of the row's target. A new row needs no edit elsewhere. Beside it are:
+
+| File | What |
+|---|---|
+| `<fuzzer>.options` | The row's libFuzzer flags and limits, its row flags (`isoline_participants`, `isoline_lane`, ...) and its sanitizer options |
+| `<fuzzer>_seed_corpus.zip` | The row's committed inputs and its seeds, the generated ones included, without those over its `max-len` |
+| `<fuzzer>.dict` | Its dictionary, where the row names one |
+
+The rows of kind `canary` and `oracle` are left out: the one crashes on purpose, the other needs Wasmtime. So are the
+rows of another host, and those that run under ThreadSanitizer alone, which OSS-Fuzz does not offer. Which of the others
+a build fuzzes depends on its sanitizer:
+
+| `SANITIZER` | Rows |
+|---|---|
+| `address` | Those of build kind `asan` |
+| `undefined`, `coverage` | Those and the guard-page rows, which cannot run under AddressSanitizer |
+| any other | Refused by name; for `memory` see "MemorySanitizer" below |
+
+Two of OSS-Fuzz's own steps start a fuzzer without reading its `.options`: the first run of its build check, and the
+coverage report. A row's fuzzer then runs as its target does without row flags, so a coverage report does not tell the
+rows of one target apart.
+
+### CI's build of it
+
+The job `linux-clang-oss-fuzz` (label `ci:fuzz`, and the runs that take every group: [ci.md](ci.md)) runs the same
+script for `address` and `undefined`, on x86-64, with the flags of OSS-Fuzz's images but not the images themselves.
+Then `scripts/oss-fuzz.py check` holds `$OUT` to the table, and `scripts/oss-fuzz.py smoke` starts each fuzzer as
+OSS-Fuzz's build check does and runs it for ten seconds on its seed corpus, with its options and dictionary.
+
+Its engine differs from OSS-Fuzz's. There, `LIB_FUZZING_ENGINE` is `-fsanitize=fuzzer`, the libFuzzer of its own Clang,
+which brings libc++ along. The libFuzzer that apt.llvm.org ships needs libstdc++, so the job builds one from LLVM's
+pinned sources (`scripts/oss-fuzz-engine.py`) and passes the archive's path. That one lacks libFuzzer's interceptors, so
+the job's `undefined` fuzzers do not see the operands of `memcmp`; OSS-Fuzz's do.
+
+The engine is compiled without the sanitizer and the fuzzers with it, so they must not share a function of libc++: a
+vector that one half grows with AddressSanitizer's annotations and the other without is reported as a
+container-overflow that is none. The script therefore links the engine into one object, in which only libFuzzer's
+interface stays global, refuses an archive that offers any other symbol, and tries the engine on a corpus directory.
+
+### The project's files
+
+These three go into `projects/isoline/` of a fork of
+[google/oss-fuzz](https://github.com/google/oss-fuzz), the first two below the licence header its checks ask for.
+`<PRIMARY_CONTACT>` stands for the address of the Google account that is to get the reports. The owner fills it in when
+submitting; no address belongs in this repository.
+
+`Dockerfile`:
+
+```dockerfile
+FROM gcr.io/oss-fuzz-base/base-builder:ubuntu-24-04
+RUN apt-get update && apt-get install -y ninja-build
+RUN git clone --depth 1 https://github.com/contour-terminal/isoline.git isoline
+WORKDIR isoline
+COPY build.sh $SRC/
+```
+
+`build.sh`:
+
+```sh
+#!/bin/bash -eu
+exec scripts/oss-fuzz-build.sh
+```
+
+`project.yaml`:
+
+```yaml
+homepage: "https://github.com/contour-terminal/isoline"
+language: c++
+primary_contact: "<PRIMARY_CONTACT>"
+main_repo: "https://github.com/contour-terminal/isoline.git"
+base_os_version: ubuntu-24-04
+sanitizers:
+  - address
+  - undefined
+fuzzing_engines:
+  - libfuzzer
+```
+
+The engine is libFuzzer alone, as the rows' flags are libFuzzer's.
+
+Before submitting, try the files in that fork, on a machine with Docker:
+
+```sh
+python3 infra/helper.py build_image isoline
+python3 infra/helper.py build_fuzzers --sanitizer address isoline
+python3 infra/helper.py check_build --sanitizer address isoline
+```
+
+and the last two again with `undefined`.
+
+### What no run has proven
+
+- The three files, and any build in OSS-Fuzz's images: their Clang, their libc++, their `-fsanitize=fuzzer`.
+- `SANITIZER=coverage`, and arm64. `scripts/oss-fuzz.py` knows their rows, but no job builds them.
+
+### MemorySanitizer
+
+OSS-Fuzz accepts a project without MemorySanitizer, and `SANITIZER=memory` is refused here. It would need the fiber
+switch to announce itself (`__msan_start_switch_fiber`), and a build in which every engine choice leaves the compiled
+engine out and shared memory is copied by the portable kernel: generated code and the assembly kernel write memory
+without its shadow, so what they wrote would be reported as uninitialized. It can only be tried where libc++ is
+instrumented too, as in OSS-Fuzz's images.
