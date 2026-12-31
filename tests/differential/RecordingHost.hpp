@@ -4,10 +4,13 @@
 #include <cstdint>
 #include <expected>
 #include <memory>
+#include <span>
 #include <string>
+#include <string_view>
 #include <variant>
 #include <vector>
 
+#include "Observation.hpp"
 #include <isoline/binary/Module.hpp>
 #include <isoline/runtime/Limits.hpp>
 #include <isoline/runtime/Store.hpp>
@@ -26,10 +29,20 @@ struct UnsupportedImport
 /// Why a store refused an import's instance: past a limit, or an allocation refused.
 using ImportRefusal = std::variant<runtime::LimitExceeded, runtime::AllocationFailure>;
 
-/// Whether every import of @p module can be bound by a RecordingHost.
+/// Whether every import of @p module can be bound by a RecordingHost: one that names an earlier module of the
+/// run, to an export of that name and kind, whatever its type; any other, to what the host makes up.
 /// @param module The decoded module.
+/// @param earlier The modules instantiated before it; none for a module that runs alone.
 /// @return Nothing, or the first import that cannot.
-[[nodiscard]] std::expected<void, UnsupportedImport> checkImports(binary::Module const& module);
+[[nodiscard]] std::expected<void, UnsupportedImport> checkImports(binary::Module const& module,
+                                                                  std::span<LoadedModule const> earlier = {});
+
+/// An instance whose exports a later module of the run imports.
+struct LinkedInstance
+{
+    std::string_view name; ///< The module name they are imported by (LinkedModule::name).
+    uint32_t instance = 0; ///< The instance's address in the store.
+};
 
 /// The re-entries the host functions make between two takeTrace()s, at most: a guest that calls a
 /// re-entering import k times per entry would otherwise fan out to k^maxNestedInvocations host calls, each
@@ -68,19 +81,22 @@ enum class ImportForm : uint8_t
 /// call depth runs out across nested invocations. One in 4 writes a derived byte into the caller's memory 0
 /// (`<import> writes <byte> at <address>`), so that the guest reads what a host wrote. Memory, table, global
 /// and tag imports are fresh instances of the import's type, defined once per store: the memory and table at
-/// their minimum size, the table full of nulls, the global a value derived from the import's index.
+/// their minimum size, the table full of nulls, the global a value derived from the import's index. An import
+/// from an earlier module of the run is that module's export instead.
 class RecordingHost
 {
   public:
     /// @param form How the fuzz modules' imports are made.
     explicit RecordingHost(ImportForm form = ImportForm::Generic);
 
-    /// Binds @p module's imports in @p store, in import order. Precondition: checkImports() accepts it.
+    /// Binds @p module's imports in @p store, in import order. Precondition: checkImports() accepts it after
+    /// the modules of @p earlier.
     /// @param store The store.
     /// @param module The decoded module.
+    /// @param earlier The instances of the run's earlier modules; none for a module that runs alone.
     /// @return The external values, or why the store refused one.
     [[nodiscard]] std::expected<std::vector<runtime::ExternValue>, ImportRefusal> bind(
-        runtime::Store& store, binary::Module const& module);
+        runtime::Store& store, binary::Module const& module, std::span<LinkedInstance const> earlier = {});
 
     /// The calls of its host functions since the last takeTrace(), in order; and empties it.
     /// @return The calls.

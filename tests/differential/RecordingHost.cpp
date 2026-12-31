@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "RecordingHost.hpp"
 
+#include <core/Assert.hpp>
+
 #include <algorithm>
 #include <array>
 #include <cstddef>
@@ -19,6 +21,7 @@
 #include <vector>
 
 #include "Comparison.hpp"
+#include "Observation.hpp"
 #include <isoline/binary/Module.hpp>
 #include <isoline/binary/Types.hpp>
 #include <isoline/runtime/Abrupt.hpp>
@@ -234,11 +237,22 @@ namespace
     }
 } // namespace
 
-std::expected<void, UnsupportedImport> checkImports(binary::Module const& module)
+std::expected<void, UnsupportedImport> checkImports(binary::Module const& module,
+                                                    std::span<LoadedModule const> earlier)
 {
     for (auto const index: std::views::iota(uint32_t { 0 }, static_cast<uint32_t>(module.imports.size())))
     {
         auto const& import = module.imports[index];
+        auto const linked = std::ranges::find(earlier, importModuleOf(module, import), &LoadedModule::name);
+        if (linked != earlier.end())
+        {
+            // Its type is instantiation's to check: every engine refuses a wrong one alike.
+            if (!std::ranges::any_of(linked->module->module().exports, [&](binary::Export const& entry) {
+                    return entry.name == import.name && entry.kind == import.kind;
+                }))
+                return std::unexpected { UnsupportedImport { .importIndex = index } };
+            continue;
+        }
         auto unsupported = false;
         switch (import.kind)
         {
@@ -294,16 +308,34 @@ namespace
             return typedRecording<uint32_t>(generic);
         return generic;
     }
+
+    /// The export @p name of @p instance. Precondition (checked): it has one (checkImports()).
+    [[nodiscard]] runtime::ExternValue exportOf(runtime::Store const& store,
+                                                LinkedInstance const& instance,
+                                                std::string_view name)
+    {
+        auto const& exports = store.moduleInstance(instance.instance).exports;
+        auto const found = std::ranges::find(
+            exports, name, [](auto const& entry) { return std::string_view { entry.first }; });
+        Require(found != exports.end());
+        return found->second;
+    }
 } // namespace
 
 std::expected<std::vector<runtime::ExternValue>, ImportRefusal> RecordingHost::bind(
-    runtime::Store& store, binary::Module const& module)
+    runtime::Store& store, binary::Module const& module, std::span<LinkedInstance const> earlier)
 {
     auto externs = std::vector<runtime::ExternValue> {};
     externs.reserve(module.imports.size());
     for (auto const index: std::views::iota(uint32_t { 0 }, static_cast<uint32_t>(module.imports.size())))
     {
         auto const& import = module.imports[index];
+        auto const linked = std::ranges::find(earlier, importModuleOf(module, import), &LinkedInstance::name);
+        if (linked != earlier.end())
+        {
+            externs.push_back(exportOf(store, *linked, import.name));
+            continue;
+        }
         auto address = uint32_t { 0 };
         switch (import.kind)
         {

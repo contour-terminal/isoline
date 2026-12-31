@@ -34,6 +34,7 @@
 #include "ModuleGenerator.hpp"
 #include <Comparison.hpp>
 #include <Corpus.hpp>
+#include <Crossings.hpp>
 #include <DifferentialRunner.hpp>
 #include <Observation.hpp>
 #include <ProcessRunner.hpp>
@@ -2088,4 +2089,116 @@ TEST_CASE("ModuleGenerator.linkedPairsAreDeterministicAndBounded")
             [[maybe_unused]] auto const provider = loaded(pair.provider, limits.maxFunctions);
             [[maybe_unused]] auto const consumer = loaded(pair.consumer, limits.maxFunctions);
         }
+}
+
+namespace
+{
+
+/// How many generated pairs the engines run.
+constexpr auto RunPairs = uint32_t { 200 };
+
+/// A generated pair, loaded, with what a run of it on the engines takes.
+struct RunnablePair
+{
+    fuzz::LinkedPair pair;                           ///< Both modules' bytes.
+    std::vector<differential::LoadedModule> loaded;  ///< Both, in the order they are instantiated.
+    std::array<std::byte, sizeof(uint64_t)> seed {}; ///< What the calls' arguments are derived from.
+
+    /// The modules, in the order they are instantiated: views of pair, which must outlive them.
+    [[nodiscard]] std::array<differential::LinkedModule, 2> modules() const
+    {
+        return { differential::LinkedModule { .name = fuzz::ProviderModuleName, .bytes = pair.provider },
+                 differential::LinkedModule { .name = "consumer", .bytes = pair.consumer } };
+    }
+
+    /// A runner of @p participants in @p lane, within the work budget of the differential target, whose steps
+    /// are capped: past the cap a call only repeats its loop, and a debug build takes minutes over them.
+    [[nodiscard]] differential::DifferentialRunner runner(std::vector<differential::Participant> participants,
+                                                          differential::Lane lane) const
+    {
+        constexpr auto MaxSteps = uint64_t { 2'000 };
+        auto limits = differential::laneLimitsFor(loaded, participants, differential::thisBuild().slowdown);
+        limits.maxSteps = std::min(limits.maxSteps, MaxSteps);
+        return differential::DifferentialRunner {
+            std::move(participants), lane, limits, differential::interruptionFor(seed)
+        };
+    }
+};
+
+/// The pair of entropy @p index with floats canonicalized as they are made, for the engines to run.
+[[nodiscard]] RunnablePair runnablePairOf(uint32_t index)
+{
+    auto const limits = GeneratorLimits { .maxBodyInstructions = 100,
+                                          .maxExtraGlobals = 64,
+                                          .maxExtraFunctions = 64,
+                                          .nans = fuzz::NanPolicy::Canonicalize };
+    auto runnable =
+        RunnablePair { .pair = fuzz::generateLinkedPair(entropyOf(index), limits, GeneratorMode::Compiled),
+                       .loaded = {},
+                       .seed = differential::seedBytes(index) };
+    auto loadedModules = differential::loadForComparison(runnable.modules());
+    INFO("entropy " << index);
+    REQUIRE(loadedModules.has_value());
+    runnable.loaded = std::move(*loadedModules);
+    return runnable;
+}
+
+} // namespace
+
+TEST_CASE("Differential.linkedPairsAgree")
+{
+    // Generated pairs on every engine in both lanes, within the work budget of the differential target: every
+    // engine agrees, on floats canonicalized as they are made. That the runs cross is
+    // linkedPairsCrossAsTheyRun's, over the same pairs.
+    auto const seeds = seedsOfThisEntry(RunPairs);
+    auto linked = std::size_t { 0 };
+    for (auto const index: seeds)
+    {
+        auto const pair = runnablePairOf(index);
+        for (auto const lane: differential::EveryLane)
+        {
+            auto const runner = pair.runner(differential::everyEngine(lane), lane);
+            auto const observations = runner.observe(pair.loaded, pair.seed);
+            if (observations.front().observation && observations.front().observation->instantiation.empty())
+                ++linked;
+            auto const outcome =
+                runner.compare(pair.modules(), pair.seed, observations, differential::ModuleNans::Canonical);
+            INFO("entropy " << index << " in lane " << differential::nameOf(lane));
+            if (!outcome)
+                UNSCOPED_INFO(outcome.error().participant << " in " << outcome.error().field
+                                                          << "\n  expected " << outcome.error().expected
+                                                          << "\n  actual   " << outcome.error().actual);
+            REQUIRE(outcome.has_value());
+            CHECK(*outcome == differential::Verdict::Agree);
+        }
+    }
+    // Most pairs instantiate both modules, in both lanes.
+    CHECK(linked > seeds.size());
+}
+
+TEST_CASE("Differential.linkedPairsCrossAsTheyRun")
+{
+    // The pairs linkedPairsAgree compares cross by each of the six call forms, and back into the waiting
+    // consumer: counted as they happen, on the reference alone, not inferred from the code. A call back
+    // within an invocation the host nested is not asked for here: 4'000 generated pairs made none. The
+    // hand-written pair of Differential.linkedModulesAgree makes one and holds the runner to it.
+    using enum binary::Opcode;
+    auto const crossings = std::make_shared<differential::Crossings>();
+    for (auto const index: std::views::iota(uint32_t { 0 }, RunPairs))
+    {
+        auto const pair = runnablePairOf(index);
+        for (auto const lane: differential::EveryLane)
+        {
+            auto const observations =
+                pair.runner({ differential::crossingsParticipant(pair.loaded, crossings) }, lane)
+                    .observe(pair.loaded, pair.seed);
+            CHECK(observations.front().observation.has_value());
+        }
+    }
+    for (auto const opcode: { Call, CallIndirect, CallRef, ReturnCall, ReturnCallIndirect, ReturnCallRef })
+    {
+        INFO(binary::opcodeInfo(opcode).text);
+        CHECK(crossings->calls[opcode] > 0);
+    }
+    CHECK(crossings->back > 0);
 }

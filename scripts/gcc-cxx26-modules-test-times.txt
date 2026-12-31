@@ -606,5 +606,11 @@
 37.80 isoline_fuzz_test.ModuleGenerator.forcesCollections
 # Estimated, not measured, on 2026-12-31: from gcModulesValidate's, by what both took in a local msvc-debug run on x64.
 67.60 isoline_fuzz_test.ModuleGenerator.linkedPairsLink
+# Estimated, not measured, on 2026-12-31: from linkedPairsLink's, by what each took in a local msvc-debug run on x64.
+26.89 isoline_fuzz_test.Differential.linkedPairsAgree.0
+26.89 isoline_fuzz_test.Differential.linkedPairsAgree.1
+26.89 isoline_fuzz_test.Differential.linkedPairsAgree.2
+26.89 isoline_fuzz_test.Differential.linkedPairsAgree.3
+19.20 isoline_fuzz_test.Differential.linkedPairsCrossAsTheyRun
 # Estimated, not measured, on 2026-12-27: two of the 26 compiles of the runtime stub call's weight class.
 12.49 isoline_hostile.runtimeStubCallsStayWithinTheirWeightUnderWindowsAbi

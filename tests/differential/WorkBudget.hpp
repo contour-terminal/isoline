@@ -138,6 +138,17 @@ inline constexpr auto ObservationModeCount = uint64_t { 2 };
                                                  std::span<Participant const> participants,
                                                  uint64_t slowdown);
 
+/// laneLimitsFor() of modules a run links in one store: the calls are those of every module's exports, one
+/// instantiation of each and the planned interruption, and a call, which may cross from one instance into
+/// another at any step, runs at most its steps times the longest body of any. Within fuzzLimitsFor() of each.
+/// @param modules The loaded modules.
+/// @param participants The participants the lane's runner is given; those it adds are counted too.
+/// @param slowdown The build's BuildCostRow::slowdown (thisBuild()).
+/// @return The limits.
+[[nodiscard]] runtime::StoreLimits laneLimitsFor(std::span<LoadedModule const> modules,
+                                                 std::span<Participant const> participants,
+                                                 uint64_t slowdown);
+
 /// The units of collection work (garbagecollection::testing::StressBudget) the plain build does per second,
 /// rounded down: ASan's 26 million measured on a workstation over a P20a campaign finding
 /// (tests/fuzz/regressions/differential/timeout-stress-global-roots.bin: 9,680 stress collections of 32,774

@@ -54,6 +54,9 @@ math(EXPR isolineFuzzTestTimeout "900 * ${ISOLINE_TEST_TIMEOUT_FACTOR}")
 # ARM64 takes near three times as long: there the entry they ran in reached its 1800 s.
 # linkedPairsLink generates and loads both modules of its 5'000 pairs: 88 s in the same build alone, 145 s beside
 # another run (2026-12-31).
+# linkedPairsAgree runs 200 of them on every engine in both lanes: 226 s whole, so four parts, of 33 to 36 s each;
+# linkedPairsCrossAsTheyRun runs them once more on the reference alone, which counts their crossings: 25 s alone, 50 s
+# beside another run.
 set(isolineFuzzTestApartCases
     "ModuleGenerator.canonicalizedModulesKeepTheMemoryOperandRows|900|1"
     "ModuleGenerator.canonicalizeLeavesNoNaNPayloads|900|1"
@@ -67,7 +70,9 @@ set(isolineFuzzTestApartCases
     "ModuleGenerator.alwaysValidates|600|1"
     "ModuleGenerator.compiledModeCompiles|600|1"
     "ModuleGenerator.forcesCollections|600|1"
-    "ModuleGenerator.linkedPairsLink|900|1")
+    "ModuleGenerator.linkedPairsLink|900|1"
+    "Differential.linkedPairsAgree|900|4"
+    "Differential.linkedPairsCrossAsTheyRun|900|1")
 set(isolineFuzzTestApart)
 foreach(row IN LISTS isolineFuzzTestApartCases)
     string(REPLACE "|" ";" fields "${row}")

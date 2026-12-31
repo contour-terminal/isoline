@@ -64,6 +64,23 @@ namespace
     return limits.maxSteps * longest * calls * participants * ObservationModeCount;
 }
 
+/// laneWork() of two modules linked in one store: a call may run in the longest body of either all along.
+[[nodiscard]] uint64_t linkedWork(std::span<LoadedModule const> modules,
+                                  runtime::StoreLimits const& limits,
+                                  std::size_t participants)
+{
+    auto longest = std::size_t { 1 };
+    auto exports = std::size_t { 0 };
+    for (auto const& linked: modules)
+    {
+        exports += linked.module->module().exports.size();
+        for (auto const& function: linked.module->module().code)
+            longest = std::max(longest, function.body.size());
+    }
+    auto const calls = (exports * DifferentialRunner::CallRounds) + modules.size() + 1;
+    return limits.maxSteps * longest * calls * participants * ObservationModeCount;
+}
+
 /// @p count participants of the first one's relaxed choices, to which a runner adds none.
 [[nodiscard]] std::vector<Participant> alike(std::size_t count)
 {
@@ -193,4 +210,42 @@ TEST_CASE("Differential.keepsAStepAndFuzzLimitsOutsideTheBudget")
     CHECK(laneLimitsFor(garbage, alike(4), 8).maxSteps == FuzzLimits.maxSteps);
     auto const small = compiled(R"((module (func (export "f") (result i32) (i32.const 1))))");
     CHECK(laneLimitsFor(small, alike(2), 1).maxSteps == fuzzLimitsFor(small).maxSteps);
+}
+
+TEST_CASE("Differential.sizesALinkedRunFromEveryModule")
+{
+    // The steps of a linked run count the exports and the instantiation of every module, and the longest body
+    // of any, whichever module has it: a call may run in either.
+    constexpr auto Participants = std::size_t { 4 };
+    auto const small = compiled(R"((module (func (export "f") (result i32) (i32.const 1))))");
+    auto const large = tailCallLoops(8);
+    auto const run = [](std::vector<std::byte> const& first, std::vector<std::byte> const& second) {
+        auto loaded = loadForComparison(std::array { LinkedModule { .name = "provider", .bytes = first },
+                                                     LinkedModule { .name = "consumer", .bytes = second } });
+        REQUIRE(loaded.has_value());
+        return std::move(*loaded);
+    };
+    for (auto const& build: BuildCosts)
+    {
+        INFO(build.sanitizer);
+        auto const budget = laneInstructionBudget(build.slowdown);
+        for (auto const& modules: { run(small, large), run(large, small), run(large, large) })
+        {
+            auto const limits = laneLimitsFor(modules, alike(Participants), build.slowdown);
+            CHECK(linkedWork(modules, limits, Participants) <= budget);
+            auto const more = runtime::StoreLimits { .maxSteps = limits.maxSteps + 1 };
+            CHECK(linkedWork(modules, more, Participants) > budget);
+            // Less than either gets alone, and nothing but the steps is cut.
+            CHECK(limits.maxSteps < laneLimitsFor(large, alike(Participants), build.slowdown).maxSteps);
+            CHECK(limits.maxCallDepth == FuzzLimits.maxCallDepth);
+        }
+    }
+    // A run of one is the module alone.
+    auto const alone = loadForComparison(std::array { LinkedModule { .name = {}, .bytes = large } });
+    REQUIRE(alone.has_value());
+    CHECK(laneLimitsFor(*alone, alike(4), 8).maxSteps == laneLimitsFor(large, alike(4), 8).maxSteps);
+    // A throw in either cuts the steps of both.
+    auto const throwing = compiled(R"((module (tag $t) (func (export "f") (throw $t))))");
+    CHECK(laneLimitsFor(run(throwing, small), alike(1), 1).maxSteps == ThrowingModuleSteps);
+    CHECK(laneLimitsFor(run(small, throwing), alike(1), 1).maxSteps == ThrowingModuleSteps);
 }

@@ -57,6 +57,23 @@ enum class Lane : uint8_t
                                        : runtime::ExecutionMode::Production;
 }
 
+/// One of the modules a run links in one store, by its bytes. A run of one module is a run of one of these;
+/// of several, each is instantiated after the ones before it and may import what they export.
+struct LinkedModule
+{
+    /// The module name the later ones import its exports by, and what its exports' names start with in the
+    /// observations; empty for a module that runs alone.
+    std::string_view name;
+    std::span<std::byte const> bytes; ///< Its bytes.
+};
+
+/// A LinkedModule, loaded (loadForComparison()).
+struct LoadedModule
+{
+    std::string_view name;                                   ///< LinkedModule::name.
+    std::shared_ptr<validate::ValidatedModule const> module; ///< The validated module; not null.
+};
+
 /// Why an engine that lowers code did not lower a module.
 enum class LoweringRefusal : uint8_t
 {
@@ -298,17 +315,19 @@ struct Observation
     /// and the exceptions holds its object's position here, from 1, in place of its heap offset, which
     /// differs between collectors and is never observable (Global Constraints, Determinism).
     std::vector<ObservedReference> references;
-    /// A digest of each memory of the instance (memoryDigest()), by memory index: its bytes and size.
+    /// A digest of each memory (memoryDigest()), by memory index: its bytes and size. This, the globals, the
+    /// tables and the segments are every instance's, one instance's after another's in the order the modules
+    /// were instantiated: what a call into one instance does to another is compared after that call.
     std::vector<uint64_t> memoryHashes;
-    /// Each global of the instance, by global index.
+    /// Each global, by global index.
     std::vector<runtime::Value> globals;
-    /// Each table of the instance, by table index: every element.
+    /// Each table, by table index: every element.
     std::vector<std::vector<runtime::Ref>> tables;
     /// The first refused memory.grow and table.grow of the call, and why.
     runtime::GrowthRecord growth;
     /// The exceptions the store holds after the call, by ascending address.
     std::vector<LiveException> exceptions;
-    /// The instance's data and element segments: which a call dropped.
+    /// The data and element segments: which a call dropped.
     SegmentStates segments;
     /// The stack values still charged after the call: zero, unless a frame leaked its charge.
     uint64_t chargedStackValues = 0;
@@ -325,14 +344,15 @@ struct Observation
     std::optional<TracedStates> states;
 };
 
-/// Everything one participant did with one module, in one lane and one observation mode.
+/// Everything one participant did with the modules of a run, in one lane and one observation mode.
 struct ModuleObservation
 {
-    /// Whether the module instantiated, and if not, why: the error as text (describe()), empty on success.
+    /// Whether every module instantiated, and if not, why: the error as text (describe()), empty on success.
     std::string instantiation;
-    /// What instantiating did: the start function, the data and element copies, the imports.
+    /// What instantiating the first module did: the start function, the data and element copies, the imports.
     Observation instantiated;
-    /// Each export call, in the order the module exports its functions.
+    /// What instantiating each later module did, in their order, then each export call, in the order the
+    /// modules export their functions.
     std::vector<Observation> calls;
 };
 

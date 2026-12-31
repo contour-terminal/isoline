@@ -12,6 +12,7 @@
 #include <deque>
 #include <expected>
 #include <format>
+#include <iterator>
 #include <memory>
 #include <memory_resource>
 #include <mutex>
@@ -233,10 +234,10 @@ namespace
     /// Each memory's bytes after one call: what a memory divergence is diffed from.
     using MemoryBytes = std::vector<std::vector<std::byte>>;
 
-    /// Reads what an Observation holds of the store after a call: the instance's memories, globals, tables
-    /// and segments (when there is an instance), and what the store charges and holds.
+    /// Reads what an Observation holds of the store after a call: the memories, globals, tables and segments
+    /// of every one of @p instances, and what the store charges and holds.
     void readState(runtime::Store const& store,
-                   std::optional<uint32_t> instance,
+                   std::span<LinkedInstance const> instances,
                    runtime::GrowthRecord const& growth,
                    Observation& observation)
     {
@@ -268,25 +269,27 @@ namespace
                 observation.thrown = ThrownException { .tag = exception.tag, .payload = exception.payload };
             }
         }
-        if (!instance)
-            return;
-        auto const& module = store.moduleInstance(*instance);
-        for (auto const memory: module.memories)
-            observation.memoryHashes.push_back(memoryDigest(store.memory(memory).bytes()));
-        for (auto const global: module.globals)
-            observation.globals.push_back(store.global(global).value());
-        for (auto const table: module.tables)
-        {
-            auto const elements = store.table(table).slots() | std::views::transform(&runtime::RefSlot::ref);
-            observation.tables.emplace_back(elements.begin(), elements.end());
-        }
         auto const stateOf = [](auto const& segment) {
             return segment.has_value() ? SegmentState::Live : SegmentState::Dropped;
         };
-        for (auto const& segment: module.data)
-            observation.segments.data.push_back(stateOf(segment));
-        for (auto const& segment: module.elements)
-            observation.segments.elements.push_back(stateOf(segment));
+        for (auto const& linked: instances)
+        {
+            auto const& module = store.moduleInstance(linked.instance);
+            for (auto const memory: module.memories)
+                observation.memoryHashes.push_back(memoryDigest(store.memory(memory).bytes()));
+            for (auto const global: module.globals)
+                observation.globals.push_back(store.global(global).value());
+            for (auto const table: module.tables)
+            {
+                auto const elements =
+                    store.table(table).slots() | std::views::transform(&runtime::RefSlot::ref);
+                observation.tables.emplace_back(elements.begin(), elements.end());
+            }
+            for (auto const& segment: module.data)
+                observation.segments.data.push_back(stateOf(segment));
+            for (auto const& segment: module.elements)
+                observation.segments.elements.push_back(stateOf(segment));
+        }
     }
 
     /// Names @p observation's exceptions by content (ExceptionNaming::ByContent): each by its position, from
@@ -370,13 +373,22 @@ namespace
             nameExceptionsByContent(observation);
     }
 
-    /// Each memory of the instance, copied.
-    [[nodiscard]] MemoryBytes memoryBytesOf(runtime::Store const& store, std::optional<uint32_t> instance)
+    /// The memories of every one of @p instances, in the order readState() reads them.
+    [[nodiscard]] std::vector<runtime::MemAddr> memoriesOf(runtime::Store const& store,
+                                                           std::span<LinkedInstance const> instances)
+    {
+        auto memories = std::vector<runtime::MemAddr> {};
+        for (auto const& linked: instances)
+            std::ranges::copy(store.moduleInstance(linked.instance).memories, std::back_inserter(memories));
+        return memories;
+    }
+
+    /// Each of @p memories, copied.
+    [[nodiscard]] MemoryBytes memoryBytesOf(runtime::Store const& store,
+                                            std::span<runtime::MemAddr const> memories)
     {
         auto bytes = MemoryBytes {};
-        if (!instance)
-            return bytes;
-        for (auto const memory: store.moduleInstance(*instance).memories)
+        for (auto const memory: memories)
         {
             auto const view = store.memory(memory).bytes();
             bytes.emplace_back(view.begin(), view.end());
@@ -408,21 +420,21 @@ namespace
             floatWords {}; ///< Which bytes of its memories float stores wrote last, from floatStores.
     };
 
-    /// Keeps what @p capture asks for of @p store's instance: its memories, and which of their bytes float
-    /// stores wrote last.
-    void keep(Capture& capture, runtime::Store const& store, std::optional<uint32_t> instance)
+    /// Keeps what @p capture asks for of @p store's @p instances: their memories, and which of their bytes
+    /// float stores wrote last.
+    void keep(Capture& capture, runtime::Store const& store, std::span<LinkedInstance const> instances)
     {
-        capture.bytes = memoryBytesOf(store, instance);
-        if (capture.floatStores == nullptr || !instance)
+        auto const memories = memoriesOf(store, instances);
+        capture.bytes = memoryBytesOf(store, memories);
+        if (capture.floatStores == nullptr)
             return;
-        auto const& memories = store.moduleInstance(*instance).memories;
         auto sizes = std::vector<std::size_t> {};
         for (auto const& bytes: capture.bytes)
             sizes.push_back(bytes.size());
         capture.floatWords = capture.floatStores->tagsOf(memories, sizes);
     }
 
-    /// What one participant observed of a module, or why it did not lower it.
+    /// What one participant observed of a run's modules, or why it did not lower them.
     using ObservationOutcome = std::expected<ModuleObservation, LoweringRefusal>;
 
     /// Which states of a traced participant are compared: every one of the first of a run, and every 64th
@@ -455,37 +467,104 @@ namespace
         }
     };
 
-    /// Whether an observed run of @p module would count other polls for one of @p participants than for the
+    /// Whether an observed run of @p modules would count other polls for one of @p participants than for the
     /// others: debug code, whose participants are the traced ones, takes no Atomic poll. No participant is
     /// observed then, so that they all make the same calls.
-    [[nodiscard]] bool lacksPolls(std::span<Participant const> participants, binary::Module const& module)
+    [[nodiscard]] bool lacksPolls(std::span<Participant const> participants,
+                                  std::span<LoadedModule const> modules)
     {
         auto const isTraced = [](Participant const& participant) {
             return static_cast<bool>(participant.makeTracedExecutor);
         };
         return std::ranges::any_of(participants, isTraced)
-               && std::ranges::any_of(module.code, [](binary::Function const& function) {
+               && std::ranges::any_of(modules, [](LoadedModule const& loaded) {
                       return std::ranges::any_of(
-                          function.body, &binary::pollsAtomic, &binary::Instruction::opcode);
+                          loaded.module->module().code, [](binary::Function const& function) {
+                              return std::ranges::any_of(
+                                  function.body, &binary::pollsAtomic, &binary::Instruction::opcode);
+                          });
                   });
     }
 
-    /// Everything one participant does with one module, @p lowered as the participant lowered it for the
-    /// lane, in one observation mode, on the calling thread.
-    [[nodiscard]] ObservationOutcome observeHere(
-        Participant const& participant,
-        std::shared_ptr<validate::ValidatedModule const> const& validated,
-        LoweredCode const& lowered,
-        ObservationMode mode,
-        runtime::StoreLimits const& limits,
-        InterruptionPlan const& interruptions,
-        std::span<std::byte const> argumentSeed,
-        ArgumentFloats floats,
-        Capture* capture)
+    /// The code a participant runs a run's modules with, one per module; or why it did not lower one.
+    using LoweredModules =
+        std::expected<std::vector<std::shared_ptr<runtime::ModuleCode const>>, LoweringRefusal>;
+
+    /// @p modules as @p participant lowers each for @p lane. A module it refuses is a finding whatever it
+    /// defers of another, so LoweringRefusal::Refused of any is the run's.
+    [[nodiscard]] LoweredModules lowerModules(Participant const& participant,
+                                              std::span<LoadedModule const> modules,
+                                              Lane lane)
+    {
+        auto lowered = LoweredModules {};
+        for (auto const& linked: modules)
+        {
+            auto code = participant.lowerModule(linked.module, modeOf(lane));
+            if (code && lowered)
+                lowered->push_back(std::move(*code));
+            else if (!code && (lowered || code.error() == LoweringRefusal::Refused))
+                lowered = std::unexpected { code.error() };
+        }
+        return lowered;
+    }
+
+    /// How an observation names @p entry of the module @p module: by its own name where the module runs
+    /// alone, `<module>.<entry>` where it is linked.
+    [[nodiscard]] std::string qualifiedName(std::string_view module, std::string_view entry)
+    {
+        return module.empty() ? std::string { entry } : std::format("{}.{}", module, entry);
+    }
+
+    /// How a RecordingHost makes the imports of @p modules: typed for one run in two
+    /// (docs/design/typed-host-functions.md), by the modules' shape, so that both host-call paths are fuzzed;
+    /// every participant of a run makes them alike.
+    [[nodiscard]] ImportForm importFormOf(std::span<LoadedModule const> modules)
+    {
+        auto entities = std::size_t { 0 };
+        for (auto const& linked: modules)
+            entities += linked.module->module().types.size() + linked.module->module().functions.size();
+        return entities % 2 == 0 ? ImportForm::Typed : ImportForm::Generic;
+    }
+
+    /// A function export of a run's instances.
+    struct ExportedFunction
+    {
+        std::string name;               ///< Its qualifiedName().
+        runtime::FuncAddr function = 0; ///< The function.
+        uint32_t instance = 0;          ///< The instance that exports it.
+    };
+
+    /// Every function @p instances export, in instantiation and export order.
+    [[nodiscard]] std::vector<ExportedFunction> exportedFunctions(runtime::Store const& store,
+                                                                  std::span<LinkedInstance const> instances)
+    {
+        auto functions = std::vector<ExportedFunction> {};
+        for (auto const& linked: instances)
+            for (auto const& [name, value]: store.moduleInstance(linked.instance).exports)
+                if (value.kind == binary::ExternKind::Func)
+                    functions.push_back(ExportedFunction { .name = qualifiedName(linked.name, name),
+                                                           .function = value.address,
+                                                           .instance = linked.instance });
+        return functions;
+    }
+
+    /// Everything one participant does with the modules of a run, @p lowered as the participant lowered them
+    /// for the lane, in one observation mode, on the calling thread. The modules are instantiated in their
+    /// order, up to the first that does not instantiate; then the exports of every instance there is are
+    /// called: those of a module before one that failed too, which the failed one may have written functions
+    /// into the table of.
+    [[nodiscard]] ObservationOutcome observeHere(Participant const& participant,
+                                                 std::span<LoadedModule const> modules,
+                                                 LoweredModules const& lowered,
+                                                 ObservationMode mode,
+                                                 runtime::StoreLimits const& limits,
+                                                 InterruptionPlan const& interruptions,
+                                                 std::span<std::byte const> argumentSeed,
+                                                 ArgumentFloats floats,
+                                                 Capture* capture)
     {
         if (!lowered)
             return std::unexpected { lowered.error() };
-        auto const& code = *lowered;
         auto const isTraced = static_cast<bool>(participant.makeTracedExecutor);
 
         // A guard-page participant's memories reserved with its layout, which its code relies on; every other
@@ -523,57 +602,58 @@ namespace
             return TracedStates { .count = trace.stops(), .digest = trace.total() };
         };
         observer.attach(store.interrupter());
-        // The fuzz modules' imports typed for one module in two (docs/design/typed-host-functions.md), by its
-        // shape, so that both host-call paths are fuzzed; every participant of a module makes them alike.
-        auto const& shape = validated->module();
-        auto host =
-            RecordingHost { (shape.types.size() + shape.functions.size()) % 2 == 0 ? ImportForm::Typed
-                                                                                   : ImportForm::Generic };
+        auto host = RecordingHost { importFormOf(modules) };
         auto result = ModuleObservation {};
-        result.instantiated.exportName = InstantiationName;
+        auto instances = std::vector<LinkedInstance> {};
+        // What a call left, read into its observation: every instance's state, whichever ran.
+        auto const observeState = [&](runtime::GrowthRecord const& growth, Observation& observation) {
+            readState(store, instances, growth, observation);
+            observeHeap(store, observation, participant.exceptionNaming);
+            observation.states = statesNow();
+            if (capture != nullptr && capture->call == result.calls.size())
+                keep(*capture, store, instances);
+        };
+        for (auto const& [linked, code]: std::views::zip(modules, *lowered))
+        {
+            auto const isFirst = &linked == modules.data();
+            auto& observation = isFirst ? result.instantiated : result.calls.emplace_back();
+            observation.exportName = qualifiedName(linked.name, InstantiationName);
+            auto const imports = host.bind(store, linked.module->module(), instances);
+            if (!imports)
+            {
+                result.instantiation = std::visit(
+                    [](auto const& refusal) {
+                        return "imports: " + describe(runtime::InstantiationError { refusal });
+                    },
+                    imports.error());
+                break;
+            }
+            observer.beginCall(CallKind::Complete);
+            auto const collectionsBefore = store.completedCollections();
+            auto const instantiated =
+                runtime::instantiateReporting(store, *executor, linked.module, code, *imports);
+            observation.hostTrace = host.takeTrace();
+            observation.polls = observer.polls();
+            observation.collections = store.completedCollections() - collectionsBefore;
+            if (instantiated.instance)
+                instances.push_back(
+                    LinkedInstance { .name = linked.name, .instance = *instantiated.instance });
+            else
+            {
+                result.instantiation = describe(instantiated.instance.error());
+                std::visit(
+                    [&observation]<typename T>(T const& error) {
+                        if constexpr (std::is_constructible_v<runtime::Abrupt, T>)
+                            observation.outcome = runtime::Abrupt { error };
+                    },
+                    instantiated.instance.error());
+            }
+            observeState(instantiated.refusedGrowth, observation);
+            if (!instantiated.instance)
+                break;
+        }
 
-        auto const imports = host.bind(store, validated->module());
-        if (!imports)
-        {
-            result.instantiation = std::visit(
-                [](auto const& refusal) {
-                    return "imports: " + describe(runtime::InstantiationError { refusal });
-                },
-                imports.error());
-            return result;
-        }
-        observer.beginCall(CallKind::Complete);
-        auto const instantiated = runtime::instantiateReporting(store, *executor, validated, code, *imports);
-        result.instantiated.hostTrace = host.takeTrace();
-        result.instantiated.polls = observer.polls();
-        result.instantiated.collections = store.completedCollections();
-        auto instance = std::optional<uint32_t> {};
-        if (instantiated.instance)
-            instance = *instantiated.instance;
-        else
-        {
-            result.instantiation = describe(instantiated.instance.error());
-            std::visit(
-                [&result]<typename T>(T const& error) {
-                    if constexpr (std::is_constructible_v<runtime::Abrupt, T>)
-                        result.instantiated.outcome = runtime::Abrupt { error };
-                },
-                instantiated.instance.error());
-        }
-        readState(store, instance, instantiated.refusedGrowth, result.instantiated);
-        observeHeap(store, result.instantiated, participant.exceptionNaming);
-        result.instantiated.states = statesNow();
-        if (capture != nullptr && capture->call == 0)
-            keep(*capture, store, instance);
-        if (!instance)
-            return result;
-
-        auto functions = std::vector<std::pair<std::string_view, runtime::FuncAddr>> {};
-        for (auto const& [name, value]: store.moduleInstance(*instance).exports)
-        {
-            if (value.kind == binary::ExternKind::Func)
-                functions.emplace_back(name, value.address);
-        }
+        auto const functions = exportedFunctions(store, instances);
         // Every function export CallRounds times, then the planned call, when it is observed and there is
         // one.
         auto schedule = std::vector<std::pair<std::size_t, CallKind>> {};
@@ -589,10 +669,10 @@ namespace
         auto ordinal = uint64_t { 0 };
         for (auto const& [index, kind]: schedule)
         {
-            auto const& [name, function] = functions[index];
+            auto const& [name, function, instance] = functions[index];
             auto stream = ArgumentStream { argumentSeed, ordinal++ };
             auto const& type = store.functionType(function);
-            auto const args = argumentsFor(stream, type.params, contextOf(store, *instance), floats);
+            auto const args = argumentsFor(stream, type.params, contextOf(store, instance), floats);
             auto results = std::vector<runtime::Value>(type.results.size());
             auto& call = result.calls.emplace_back();
             call.exportName = name;
@@ -606,31 +686,26 @@ namespace
                 call.outcome = std::move(results);
             else
                 call.outcome = invoked.outcome.error();
-            readState(store, instance, invoked.refusedGrowth, call);
-            observeHeap(store, call, participant.exceptionNaming);
-            call.states = statesNow();
-            if (capture != nullptr && capture->call == result.calls.size())
-                keep(*capture, store, instance);
+            observeState(invoked.refusedGrowth, call);
         }
         return result;
     }
 
-    /// observeHere() of the module @p lowered is the participant's code of, on a thread of the participant's
+    /// observeHere() of the modules @p lowered is the participant's code of, on a thread of the participant's
     /// stack when it names one.
-    [[nodiscard]] ObservationOutcome observeLowered(
-        Participant const& participant,
-        std::shared_ptr<validate::ValidatedModule const> const& validated,
-        LoweredCode const& lowered,
-        ObservationMode mode,
-        runtime::StoreLimits const& limits,
-        InterruptionPlan const& interruptions,
-        std::span<std::byte const> argumentSeed,
-        ArgumentFloats floats,
-        Capture* capture = nullptr)
+    [[nodiscard]] ObservationOutcome observeLowered(Participant const& participant,
+                                                    std::span<LoadedModule const> modules,
+                                                    LoweredModules const& lowered,
+                                                    ObservationMode mode,
+                                                    runtime::StoreLimits const& limits,
+                                                    InterruptionPlan const& interruptions,
+                                                    std::span<std::byte const> argumentSeed,
+                                                    ArgumentFloats floats,
+                                                    Capture* capture = nullptr)
     {
         auto const here = [&] {
             return observeHere(
-                participant, validated, lowered, mode, limits, interruptions, argumentSeed, floats, capture);
+                participant, modules, lowered, mode, limits, interruptions, argumentSeed, floats, capture);
         };
         if (!participant.threadStackBytes)
             return here();
@@ -642,21 +717,20 @@ namespace
         return outcome;
     }
 
-    /// observeLowered() of @p validated, lowered by the participant first.
-    [[nodiscard]] ObservationOutcome observeParticipant(
-        Participant const& participant,
-        std::shared_ptr<validate::ValidatedModule const> const& validated,
-        Lane lane,
-        ObservationMode mode,
-        runtime::StoreLimits const& limits,
-        InterruptionPlan const& interruptions,
-        std::span<std::byte const> argumentSeed,
-        ArgumentFloats floats,
-        Capture* capture = nullptr)
+    /// observeLowered() of @p modules, lowered by the participant first.
+    [[nodiscard]] ObservationOutcome observeParticipant(Participant const& participant,
+                                                        std::span<LoadedModule const> modules,
+                                                        Lane lane,
+                                                        ObservationMode mode,
+                                                        runtime::StoreLimits const& limits,
+                                                        InterruptionPlan const& interruptions,
+                                                        std::span<std::byte const> argumentSeed,
+                                                        ArgumentFloats floats,
+                                                        Capture* capture = nullptr)
     {
         return observeLowered(participant,
-                              validated,
-                              participant.lowerModule(validated, modeOf(lane)),
+                              modules,
+                              lowerModules(participant, modules, lane),
                               mode,
                               limits,
                               interruptions,
@@ -1200,7 +1274,7 @@ Verdict verdictOf(std::expected<Verdict, Divergence> const& outcome) noexcept
 }
 
 std::expected<std::shared_ptr<validate::ValidatedModule const>, Applicability> loadForComparison(
-    std::span<std::byte const> module)
+    std::span<std::byte const> module, std::span<LoadedModule const> earlier)
 {
     // GC bodies load (P20 Task 14): the reference, the fast interpreter and the compiled engine run them (P20
     // Tasks 12 and 16, P20b Task 26), and a lane of GC modules names only the participants that do
@@ -1212,9 +1286,23 @@ std::expected<std::shared_ptr<validate::ValidatedModule const>, Applicability> l
                                                   ComparedUnrunnableProposals);
     if (!loaded)
         return std::unexpected { Applicability::Invalid };
-    if (!checkImports((*loaded)->module()))
+    if (!checkImports((*loaded)->module(), earlier))
         return std::unexpected { Applicability::UnsupportedImport };
     return *loaded;
+}
+
+std::expected<std::vector<LoadedModule>, Applicability> loadForComparison(
+    std::span<LinkedModule const> modules)
+{
+    auto run = std::vector<LoadedModule> {};
+    for (auto const& linked: modules)
+    {
+        auto loaded = loadForComparison(linked.bytes, run);
+        if (!loaded)
+            return std::unexpected { loaded.error() };
+        run.push_back(LoadedModule { .name = linked.name, .module = std::move(*loaded) });
+    }
+    return run;
 }
 
 runtime::StoreLimits fuzzLimitsFor(std::span<std::byte const> module)
@@ -1278,13 +1366,21 @@ std::vector<ParticipantObservation> DifferentialRunner::observe(
     std::span<std::byte const> argumentSeed,
     std::span<ParticipantObservation const> first) const
 {
+    return observe(std::array { LoadedModule { .name = {}, .module = module } }, argumentSeed, first);
+}
+
+std::vector<ParticipantObservation> DifferentialRunner::observe(
+    std::span<LoadedModule const> modules,
+    std::span<std::byte const> argumentSeed,
+    std::span<ParticipantObservation const> first) const
+{
     auto observations = std::vector<ParticipantObservation> {};
-    // Each participant lowers the module once, on its first observation: both modes run the same code.
-    auto lowered = std::vector<std::optional<LoweredCode>>(_participants.size());
+    // Each participant lowers the modules once, on its first observation: both modes run the same code.
+    auto lowered = std::vector<std::optional<LoweredModules>>(_participants.size());
     for (auto const mode: { ObservationMode::Unobserved, ObservationMode::Observed })
     {
         if (mode == ObservationMode::Observed
-            && (!isObserved(_observers, argumentSeed) || lacksPolls(_participants, module->module())))
+            && (!isObserved(_observers, argumentSeed) || lacksPolls(_participants, modules)))
             continue;
         for (auto const [index, participant]: core::views::enumerate(_participants))
         {
@@ -1298,13 +1394,13 @@ std::vector<ParticipantObservation> DifferentialRunner::observe(
             }
             auto& code = lowered[static_cast<std::size_t>(index)];
             if (!code)
-                code = participant.lowerModule(module, modeOf(_lane));
+                code = lowerModules(participant, modules, _lane);
             observations.push_back(ParticipantObservation {
                 .participant = participant.name,
                 .mode = mode,
                 .collector = participant.collector,
                 .observation = observeLowered(
-                    participant, module, *code, mode, _limits, _interruptions, argumentSeed, _floats) });
+                    participant, modules, *code, mode, _limits, _interruptions, argumentSeed, _floats) });
         }
     }
     return observations;
@@ -1327,13 +1423,33 @@ std::expected<Verdict, Divergence> DifferentialRunner::compare(
     std::span<ParticipantObservation const> observations,
     ModuleNans nans) const
 {
+    return compare(
+        std::array { LinkedModule { .name = {}, .bytes = module } }, argumentSeed, observations, nans);
+}
+
+std::expected<Verdict, Divergence> DifferentialRunner::run(std::span<LinkedModule const> modules,
+                                                           std::span<std::byte const> argumentSeed,
+                                                           ModuleNans nans) const
+{
+    auto const loaded = loadForComparison(modules);
+    if (!loaded)
+        return Verdict::Inconclusive;
+    return compare(modules, argumentSeed, observe(*loaded, argumentSeed), nans);
+}
+
+std::expected<Verdict, Divergence> DifferentialRunner::compare(
+    std::span<LinkedModule const> modules,
+    std::span<std::byte const> argumentSeed,
+    std::span<ParticipantObservation const> observations,
+    ModuleNans nans) const
+{
     auto const rule = ruleOf(_lane, nans);
     auto verdict = Verdict::Agree;
     auto const atLeast = [&verdict](Verdict other) {
         verdict = std::max(verdict, other);
     };
-    // The module is loaded once, and only for a memory divergence: what the runs once more need.
-    auto loaded = LoadedModule {};
+    // The modules are loaded once, and only for a memory divergence: what the runs once more need.
+    auto loaded = LoadedModules {};
     // observe() returns each mode's observations in the participants' order: one's expected observation is
     // the one at its expected participant's place (_expectedOf).
     auto modeBegins = std::size_t { 0 };
@@ -1350,7 +1466,7 @@ std::expected<Verdict, Divergence> DifferentialRunner::compare(
         Require(modeBegins + expectedPlace < observations.size()
                 && observations[modeBegins + expectedPlace].mode == actual.mode);
         auto const& expected = observations[modeBegins + expectedPlace];
-        auto const compared = comparePair(loaded, module, argumentSeed, expected, actual, rule);
+        auto const compared = comparePair(loaded, modules, argumentSeed, expected, actual, rule);
         if (!compared)
             return std::unexpected { compared.error() };
         atLeast(*compared);
@@ -1362,7 +1478,7 @@ std::expected<Verdict, Divergence> DifferentialRunner::compare(
         });
         // A harness fault: a participant with an exact peer runs only beside it (compiledGuardParticipant()).
         Require(peer != observations.end());
-        auto const exact = comparePair(loaded, module, argumentSeed, *peer, actual, NanRule::Exact);
+        auto const exact = comparePair(loaded, modules, argumentSeed, *peer, actual, NanRule::Exact);
         if (!exact)
             return std::unexpected { exact.error() };
         atLeast(*exact);
@@ -1370,16 +1486,16 @@ std::expected<Verdict, Divergence> DifferentialRunner::compare(
     return verdict;
 }
 
-DifferentialRunner::LoadedModule::value_type const& DifferentialRunner::loadedModule(
-    LoadedModule& loaded, std::span<std::byte const> module)
+DifferentialRunner::LoadedModules::value_type const& DifferentialRunner::loadedModules(
+    LoadedModules& loaded, std::span<LinkedModule const> modules)
 {
     if (!loaded)
-        loaded = loadForComparison(module);
+        loaded = loadForComparison(modules);
     return *loaded;
 }
 
-std::expected<Verdict, Divergence> DifferentialRunner::comparePair(LoadedModule& loaded,
-                                                                   std::span<std::byte const> module,
+std::expected<Verdict, Divergence> DifferentialRunner::comparePair(LoadedModules& loaded,
+                                                                   std::span<LinkedModule const> modules,
                                                                    std::span<std::byte const> argumentSeed,
                                                                    ParticipantObservation const& expected,
                                                                    ParticipantObservation const& actual,
@@ -1415,7 +1531,7 @@ std::expected<Verdict, Divergence> DifferentialRunner::comparePair(LoadedModule&
     };
     auto const capture = [&](ParticipantObservation const& observation, std::size_t call) {
         auto captured = Capture { .call = call, .bytes = {} };
-        if (auto const& validated = loadedModule(loaded, module); validated) [[maybe_unused]]
+        if (auto const& validated = loadedModules(loaded, modules); validated) [[maybe_unused]]
             auto const again = observeParticipant(*participantNamed(observation.participant),
                                                   *validated,
                                                   _lane,
@@ -1439,7 +1555,7 @@ std::expected<Verdict, Divergence> DifferentialRunner::comparePair(LoadedModule&
             .lowerModule = referenceParticipant().lowerModule,
         };
         auto captured = Capture { .call = call, .bytes = {}, .floatStores = &stores };
-        if (auto const& validated = loadedModule(loaded, module); validated) [[maybe_unused]]
+        if (auto const& validated = loadedModules(loaded, modules); validated) [[maybe_unused]]
             auto const again = observeParticipant(witness,
                                                   *validated,
                                                   _lane,
@@ -1485,7 +1601,7 @@ std::expected<Verdict, Divergence> DifferentialRunner::comparePair(LoadedModule&
         auto const running = [&](ParticipantObservation const& observation) -> spectest::TracedRun {
             return [&](spectest::IStopObserver& stops) {
                 auto captured = Capture { .call = 0, .bytes = {}, .stops = &stops };
-                if (auto const& validated = loadedModule(loaded, module); validated) [[maybe_unused]]
+                if (auto const& validated = loadedModules(loaded, modules); validated) [[maybe_unused]]
                     auto const again = observeParticipant(*participantNamed(observation.participant),
                                                           *validated,
                                                           _lane,
