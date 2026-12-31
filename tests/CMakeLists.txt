@@ -1121,6 +1121,10 @@ add_test(NAME core-cpp-choice-selftest
                  "-DGENERATOR=${CMAKE_GENERATOR}" "-DMAKE_PROGRAM=${CMAKE_MAKE_PROGRAM}"
                  -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/core-cpp-choice_test.cmake")
 set_tests_properties(core-cpp-choice-selftest PROPERTIES LABELS lint TIMEOUT 300)
+# The OSS-Fuzz build mode's decisions (cmake/IsolineOssFuzz.cmake): the engine, the sanitizer, the refused switches.
+add_test(NAME oss-fuzz-options-selftest
+         COMMAND "${CMAKE_COMMAND}" -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/oss-fuzz_test.cmake")
+set_tests_properties(oss-fuzz-options-selftest PROPERTIES LABELS lint TIMEOUT 60)
 # How many links a build runs at once (cmake/IsolineLinkPool.cmake).
 add_test(NAME link-pool-selftest
          COMMAND "${CMAKE_COMMAND}" "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/link-pool"

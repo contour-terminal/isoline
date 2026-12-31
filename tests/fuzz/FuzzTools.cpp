@@ -339,6 +339,9 @@ std::expected<void, EarlyExit> screenLibFuzzerCommandLine(FuzzTool tool,
     auto const& row = fuzzToolRow(tool);
     for (auto const token: tokens)
     {
+        // OSS-Fuzz's runner puts a bare `--` before the flags it gives, which libFuzzer ignores.
+        if (token == EndOfOptions)
+            continue;
         if (auto const* option = optionSpelledBy(token))
             return std::unexpected { optionGiven(row, *option, FuzzBuild::LibFuzzer) };
         // libFuzzer ignores every `--` token, and warns about a one-dash token that names no flag of its own

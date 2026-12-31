@@ -27,6 +27,17 @@ set(isolineFuzzMains
 # The entry targets, which isoline_fuzz_tools_test runs (FuzzToolProcess_test.cpp).
 set(isolineFuzzEntryTargets)
 
+## @brief Links @p target with the fuzzing engine: libFuzzer (-fsanitize=fuzzer), or what OSS-Fuzz's
+## LIB_FUZZING_ENGINE names (ISOLINE_FUZZING_ENGINE, cmake/IsolineOptions.cmake), whose flags are in CXXFLAGS.
+function(isoline_link_fuzzing_engine target)
+    if(ISOLINE_OSS_FUZZ)
+        target_link_libraries(${target} PRIVATE ${ISOLINE_FUZZING_ENGINE})
+    else()
+        target_compile_options(${target} PRIVATE ${ISOLINE_FUZZING_ENGINE})
+        target_link_options(${target} PRIVATE ${ISOLINE_FUZZING_ENGINE})
+    endif()
+endfunction()
+
 ## @brief Builds fuzz target <TARGET> from <SOURCE> with the mains of <MAIN> (isolineFuzzMains), linking <DEPENDS>
 ## (a |-list, or -), and in a build without libFuzzer registers <TARGET>.replay over regressions/<INPUTS> (and, as
 ## its main says, <SEEDS>, a |-list of directories under the source tree or build:<directory> under this one).
@@ -52,8 +63,7 @@ function(isoline_fuzz_target)
     list(GET mainRow 3 replays)
     if(ISOLINE_FUZZING)
         add_executable(${arg_TARGET} ${arg_SOURCE} ${libFuzzerMain})
-        target_compile_options(${arg_TARGET} PRIVATE -fsanitize=fuzzer)
-        target_link_options(${arg_TARGET} PRIVATE -fsanitize=fuzzer)
+        isoline_link_fuzzing_engine(${arg_TARGET})
     else()
         add_executable(${arg_TARGET} ${arg_SOURCE} ${replayMain})
         target_link_libraries(${arg_TARGET} PRIVATE core::platform)

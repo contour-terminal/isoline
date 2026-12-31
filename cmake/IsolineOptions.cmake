@@ -71,6 +71,33 @@ set(ISOLINE_EXPECT_LANGUAGE_FEATURES "" CACHE STRING
     "Fail the configure unless every C++26 language feature takes this path: empty (any), native or fallback")
 set_property(CACHE ISOLINE_EXPECT_LANGUAGE_FEATURES PROPERTY STRINGS "" native fallback)
 
+# OSS-Fuzz's build (docs/fuzzing.md, "OSS-Fuzz"): the fuzz targets with the compiler, the flags and the engine it
+# gives. Normal variables, which the declarations below leave alone: ISOLINE_FUZZING, no control-flow marking (a
+# flag of ours), and ISOLINE_SANITIZE as the sanitizer CXXFLAGS already hold, for which IsolinePedantic.cmake then
+# adds no flag.
+isoline_option(ISOLINE_OSS_FUZZ
+               "Build the fuzz targets as OSS-Fuzz does: its flags alone, the engine from LIB_FUZZING_ENGINE" OFF)
+set(ISOLINE_FUZZING_ENGINE -fsanitize=fuzzer)
+if(ISOLINE_OSS_FUZZ)
+    include("${CMAKE_CURRENT_LIST_DIR}/IsolineOssFuzz.cmake")
+    isoline_oss_fuzz_refusal(isolineOssFuzzRefusal)
+    if(isolineOssFuzzRefusal)
+        message(FATAL_ERROR "${isolineOssFuzzRefusal}")
+    endif()
+    # Kept in the cache: a later configure of the tree may run without the variable.
+    set(ISOLINE_LIB_FUZZING_ENGINE "$ENV{LIB_FUZZING_ENGINE}" CACHE STRING
+        "What ISOLINE_OSS_FUZZ links each fuzz target with, from LIB_FUZZING_ENGINE")
+    isoline_oss_fuzz_engine("${ISOLINE_LIB_FUZZING_ENGINE}" ISOLINE_FUZZING_ENGINE)
+    if(NOT ISOLINE_FUZZING_ENGINE)
+        message(FATAL_ERROR "ISOLINE_OSS_FUZZ needs LIB_FUZZING_ENGINE in the environment: the engine to link, such "
+                            "as -fsanitize=fuzzer.")
+    endif()
+    isoline_sanitizer_of_flags("${CMAKE_CXX_FLAGS}" ISOLINE_SANITIZE)
+    set(ISOLINE_FUZZING ON)
+    set(ISOLINE_CONTROL_FLOW_MARKING OFF)
+    message(STATUS "[isoline] OSS-Fuzz build: engine ${ISOLINE_FUZZING_ENGINE}, sanitizer '${ISOLINE_SANITIZE}'")
+endif()
+
 isoline_option(ISOLINE_FUZZING
                "Build the libFuzzer targets of tests/fuzz, and instrument Isoline's own targets for them (Clang)" OFF)
 if(ISOLINE_FUZZING AND NOT CMAKE_CXX_COMPILER_ID MATCHES "Clang")

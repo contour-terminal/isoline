@@ -114,6 +114,9 @@ TEST_CASE("FuzzTools.libFuzzerRefusesTheOptionsItWouldIgnore")
         CHECK(oneDash.error().kind == EarlyExitKind::CommandLine);
         CHECK(oneDash.error().text.contains(token));
     }
+    // OSS-Fuzz's run_fuzzer and bad_build_check start every target with a `--` before the flags.
+    CHECK(screen(FuzzTool::LoadFuzzer, { "--", "-seed=1337", "-runs=4", "corpus" }).has_value());
+    CHECK_FALSE(screen(FuzzTool::LoadFuzzer, { "--", "--no-such-option" }).has_value());
     // Its own flags, corpus directories and input files go on to it.
     CHECK(screen(FuzzTool::LoadFuzzer, { "-max_len=262144", "-help=1", "out/fuzz/load", "crash-1" })
               .has_value());

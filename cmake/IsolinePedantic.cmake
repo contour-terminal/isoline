@@ -119,7 +119,10 @@ set(ISOLINE_COMPILE_OPTIONS "")
 set(ISOLINE_LINK_OPTIONS "")
 set(ISOLINE_TEST_COMPILE_OPTIONS "")
 
-if(MSVC)
+if(ISOLINE_OSS_FUZZ)
+    # OSS-Fuzz's flags alone, no warnings among them; the float policy is no option but the engine's semantics.
+    list(APPEND ISOLINE_COMPILE_OPTIONS ${_isolineFloatPolicy})
+elseif(MSVC)
     _isoline_supported_flags(ISOLINE_CXX_WARNINGS CXX ${_isolineMsvcWarnings})
     _isoline_supported_flags(ISOLINE_C_WARNINGS C ${_isolineMsvcCWarnings})
     list(APPEND ISOLINE_COMPILE_OPTIONS ${_isolineFloatPolicy})
@@ -150,6 +153,10 @@ elseif(ISOLINE_SANITIZE STREQUAL "")
 else()
     message(FATAL_ERROR "ISOLINE_SANITIZE must be empty, address or thread, not '${ISOLINE_SANITIZE}'.")
 endif()
+if(ISOLINE_OSS_FUZZ)
+    # Already in CFLAGS and CXXFLAGS, for core-cpp too: ISOLINE_SANITIZE only names it (cmake/IsolineOptions.cmake).
+    set(_isolineSanitizerFlags "")
+endif()
 if(_isolineSanitizerFlags AND MSVC)
     message(FATAL_ERROR "ISOLINE_SANITIZE is supported with GCC and Clang only.")
 endif()
@@ -159,7 +166,8 @@ list(APPEND ISOLINE_LINK_OPTIONS ${_isolineSanitizerFlags})
 # Fuzzing: every Isoline target is instrumented for libFuzzer's coverage feedback, which the fuzzer-no-link
 # runtime serves to the executables that are not fuzz targets; the targets themselves add -fsanitize=fuzzer,
 # which links libFuzzer's main (tests/fuzz/CMakeLists.txt).
-if(ISOLINE_FUZZING)
+# Not under ISOLINE_OSS_FUZZ, whose CFLAGS and CXXFLAGS hold the coverage flags.
+if(ISOLINE_FUZZING AND NOT ISOLINE_OSS_FUZZ)
     list(APPEND ISOLINE_COMPILE_OPTIONS -fsanitize=fuzzer-no-link)
     list(APPEND ISOLINE_LINK_OPTIONS -fsanitize=fuzzer-no-link)
     # core-cpp too, whose code the engine runs, where this build compiles it: its compiled libraries, as for the
