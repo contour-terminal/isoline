@@ -232,6 +232,7 @@ ISOLINE_ENUM_TABLE(symbols::detail::ComparisonTable, symbols::detail::LastCompar
 ISOLINE_ENUM_TABLE(symbols::detail::EncodingTable, symbols::detail::LastTextEncoding, symbols::detail::EncodingRow::encoding)
 ISOLINE_ENUM_TABLE(symbols::detail::OperatorTable, symbols::detail::LastOperator, symbols::detail::OperatorRow::op)
 ISOLINE_KEYED_TABLE(symbols::detail::Comparisons, "keyed by the Operators that compare, a subset")
+ISOLINE_KEYED_TABLE(symbols::detail::LanguageTable, "searched by its text: the SourceLanguages a display rule may name, which Unknown is not")
 
 // isoline::api: the errors the C API reports. Each Last sizes c::detail::EnumErrorRows<Enum>::Rows, a class
 // template member discovery does not reach; c/detail/ErrorRows.hpp checks those rows (rowsAreComplete()).
