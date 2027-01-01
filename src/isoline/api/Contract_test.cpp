@@ -892,9 +892,11 @@ TEST_CASE("Contract.interruptStopsLoop", "[contract][threading]")
     {
         // No handover: the interrupt races the spinning call's polls, as it does in production, so that
         // ThreadSanitizer sees the poll's read against the other thread's write. Interrupted whichever
-        // comes first: an interrupt before the call is sticky. The backstop is four times the handover's,
-        // room for the other thread to be scheduled late.
-        auto runtime = Runtime { configOf(ContractLimits {}, row, SpinBackstopSteps * 4) };
+        // comes first: an interrupt before the call is sticky. The backstop takes compiled code seconds, so
+        // that a loaded machine has time to schedule the other thread; CTest's timeout ends a broken
+        // interrupt first where it takes longer.
+        constexpr auto FreeRunningSteps = uint64_t { 1 } << 34;
+        auto runtime = Runtime { configOf(ContractLimits {}, row, FreeRunningSteps) };
         auto const instance = runtime.instantiate(runtime.load(instanceModule()));
         auto watchdog =
             JoiningThread { [interrupter = runtime.store().interrupter()] { interrupter->interrupt(); } };
