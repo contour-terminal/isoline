@@ -138,10 +138,10 @@ core::async::Task<std::expected<ByteChunk, ErrorCode>> FileSource::read(std::siz
     if (!chunk)
         co_return std::unexpected { fsErrorOf(chunk.error()) };
     _offset += chunk->bytes.size();
-    co_return ByteChunk { .bytes = std::move(chunk->bytes),
-                          .end = chunk->end == core::fs::StreamEnd::Reached || chunk->bytes.empty()
-                                     ? ChunkEnd::Reached
-                                     : ChunkEnd::More };
+    // Before the bytes move: a chunk that was moved from is empty, and would end every stream.
+    auto const end = chunk->end == core::fs::StreamEnd::Reached || chunk->bytes.empty() ? ChunkEnd::Reached
+                                                                                        : ChunkEnd::More;
+    co_return ByteChunk { .bytes = std::move(chunk->bytes), .end = end };
 }
 
 core::async::Task<std::expected<std::size_t, ErrorCode>> FileSink::write(std::vector<std::byte> bytes)

@@ -31,6 +31,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ### Fixed
 
+- **`read-via-stream` of `wasi:filesystem` reads a file to its end.** A component got the first 64 KiB of a longer
+  file, and then the end of the stream, without an error.
 - **`isoline serve` no longer crashes when it is stopped while a request waits for a store**
   (`--max-concurrent-requests`, `--memory-budget`). Such a request may still be served within `--drain-timeout`, and is
   refused after it.
