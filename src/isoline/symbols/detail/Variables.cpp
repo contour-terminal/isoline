@@ -175,7 +175,7 @@ namespace
                                                           Tag::SubroutineType,  Tag::ConstType,
                                                           Tag::VolatileType,    Tag::RestrictType,
                                                           Tag::AtomicType,      Tag::UnspecifiedType,
-                                                          Tag::LLVMAnnotation });
+                                                          Tag::LLVMAnnotation,  Tag::DwarfProcedure });
         // What has none itself may bring others.
         constexpr auto WithOthers = std::to_array<Tag>({ Tag::EnumerationType,
                                                          Tag::StructureType,
@@ -189,7 +189,8 @@ namespace
                                                            Tag::TemplateTypeParameter,
                                                            Tag::TemplateValueParameter,
                                                            Tag::GNUTemplateTemplateParam,
-                                                           Tag::GNUTemplateParameterPack });
+                                                           Tag::GNUTemplateParameterPack,
+                                                           Tag::GNUFormalParameterPack });
         auto const tag = entry.tag();
         if (std::ranges::contains(WithoutName, tag))
             return NameRole::None;
@@ -517,14 +518,21 @@ bool isTemplateParameter(Tag tag) noexcept
            || tag == Tag::GNUTemplateTemplateParam || tag == Tag::GNUTemplateParameterPack;
 }
 
-TemplateParameters templateParametersOf(dwarf::Entry const& holder)
+TemplateParameters templateParametersOf(dwarf::Entry const& holder, ReadMeter const* meter)
 {
     auto result = TemplateParameters {};
-    result.extent = visitBlocks(holder, [&result](dwarf::Entry const& entry) {
-        if (isTemplateParameter(entry.tag()) && !nameOf(entry).empty())
-            result.entries.push_back(entry);
-        return false;
-    });
+    result.extent = visitBlocks(
+        holder,
+        [&result](dwarf::Entry const& entry) {
+            if (!isTemplateParameter(entry.tag()))
+                return false;
+            if (nameOf(entry).empty())
+                ++result.nameless;
+            else
+                result.entries.push_back(entry);
+            return false;
+        },
+        meter);
     return result;
 }
 
@@ -735,12 +743,12 @@ dwarf::AddressRange VariableReader::codeOf(dwarf::Entry const& variable)
     return found != _blocks->end() ? found->second : hullOf(_frame->scope, Everything);
 }
 
-Value VariableReader::valueOf(dwarf::Entry const& variable)
+Value VariableReader::valueOf(dwarf::Entry const& variable, Origin origin)
 {
     auto const& types = _context->types;
     auto name = _frame.has_value() ? shownName(nameOf(declarationOf(variable)))
                                    : types.names().variableName(variable);
-    auto const type = types.typeOf(variable);
+    auto const type = types.typeOf(variable, origin);
     auto const location = variable.attribute(At::Location);
     // One with a list of places says itself where it has none yet.
     auto const hasOnePlace =
@@ -752,9 +760,9 @@ Value VariableReader::valueOf(dwarf::Entry const& variable)
     return _formats != nullptr ? formatted(_formats, std::move(value)) : Value { std::move(value) };
 }
 
-Value VariableReader::enumeratorOf(dwarf::Entry const& enumerator, dwarf::Entry const& enumeration) const
+Value VariableReader::enumeratorOf(dwarf::Entry const& enumerator, ReachedType const& enumeration) const
 {
-    auto const type = _context->types.of(enumeration);
+    auto const type = _context->types.of(enumeration.entry, enumeration.origin);
     auto const constant = attributeOf(enumerator, At::ConstValue);
     return Value { std::make_shared<DwarfValue>(_context,
                                                 shownName(nameOf(enumerator)),

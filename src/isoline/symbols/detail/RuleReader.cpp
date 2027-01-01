@@ -391,6 +391,20 @@ namespace
         });
     }
 
+    [[nodiscard]] Outcome readValue(SourceLanguage& into,
+                                    json::Value const& value,
+                                    Context const& /*context*/)
+    {
+        auto const names = listed(LanguageTable | std::views::transform(&LanguageRow::text));
+        return readText(into, value, names, [&](std::string_view text) -> Parsed<SourceLanguage> {
+            auto const row = std::ranges::find(LanguageTable, text, &LanguageRow::text);
+            if (row == LanguageTable.end())
+                return std::unexpected { std::format(
+                    "unknown language `{}`: expected one of {}", text, names) };
+            return row->language;
+        });
+    }
+
     [[nodiscard]] Outcome readValue(TextEnd& into, json::Value const& value, Context const& /*context*/)
     {
         return readText(into, value, "`zero` or `size`", [](std::string_view text) -> Parsed<TextEnd> {
@@ -614,6 +628,19 @@ namespace
                      Json const& value,
                      Context const& context) { return readValue(kind.textEnd, value, context); },
           .needs = { "text" } },
+        { .name = "element",
+          .presence = Presence::Optional,
+          .read = [](ItemsKind& kind,
+                     Json const& value,
+                     Context const& context) { return readTypeName(kind.element, value, context); },
+          .needs = { "data" },
+          .excludes = "text" },
+        { .name = "capacity",
+          .presence = Presence::Optional,
+          .read = [](ItemsKind& kind,
+                     Json const& value,
+                     Context const& context) { return readValue(kind.capacity, value, context); },
+          .needs = { "data" } },
     });
 
     /// The keys that a list and a tree have in common.
@@ -914,26 +941,33 @@ namespace
               } },
     });
 
+    /// Reads the name of the types that a rule is for.
+    [[nodiscard]] Parsed<TypePattern> readPattern(std::string_view text)
+    {
+        auto pattern = parseTypePattern(trimmed(text));
+        if (!pattern.has_value())
+            return pattern;
+        if (pattern->key().empty())
+            return std::unexpected { std::string { "`*` alone describes every type: expected a name" } };
+        switch (pattern->values())
+        {
+            case TypePattern::Values::NoneOfAPointer:
+                return std::unexpected { std::format("no rule applies to `{}`: pointers and references are "
+                                                     "shown as such, and `*` stands for a "
+                                                     "whole template argument alone, as in `A<*>`",
+                                                     text) };
+            case TypePattern::Values::NoneOfASlice:
+                return std::unexpected { std::format(
+                    "no rule applies to `{}`: a slice is always behind a reference or in a box, as in `&[*]`",
+                    text) };
+            case TypePattern::Values::Some: break;
+        }
+        return pattern;
+    }
+
     [[nodiscard]] Outcome readTypes(Rule& rule, Json const& value, Context const& /*context*/)
     {
-        auto const outcome =
-            readTexts(rule.types,
-                      value,
-                      "a type's name or an array of them",
-                      [](std::string_view text) -> Parsed<TypePattern> {
-                          auto pattern = parseTypePattern(trimmed(text));
-                          if (pattern.has_value() && pattern->key().empty())
-                              return std::unexpected { std::string {
-                                  "`*` alone describes every type: expected a name" } };
-                          // What is left of a name with a star in it, or of a pointer.
-                          if (pattern.has_value() && pattern->key().find_first_of("*&") != std::string::npos)
-                              return std::unexpected { std::format(
-                                  "no rule applies to `{}`: pointers and references are "
-                                  "shown as such, and `*` stands for a whole template "
-                                  "argument alone, as in `A<*>`",
-                                  text) };
-                          return pattern;
-                      });
+        auto const outcome = readTexts(rule.types, value, "a type's name or an array of them", readPattern);
         if (outcome.has_value() && rule.types.empty())
             return failure(value.position(), "expected at least one type's name");
         return outcome;
@@ -962,6 +996,11 @@ namespace
           .presence = Presence::Needed,
           .read =
               [](Rule& /*rule*/, Json const& /*value*/, Context const& /*context*/) { return Outcome {}; } },
+        { .name = "language",
+          .presence = Presence::Optional,
+          .read = [](Rule& rule,
+                     Json const& value,
+                     Context const& context) { return readValue(rule.language, value, context); } },
         { .name = "summary",
           .presence = Presence::Optional,
           .read = [](Rule& rule,

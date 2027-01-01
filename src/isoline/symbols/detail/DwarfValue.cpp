@@ -50,6 +50,22 @@ namespace
 
     constexpr auto NullText = std::string_view { "null" };
 
+    /// The text of the only value of Rust's type `()`.
+    constexpr auto UnitText = std::string_view { "()" };
+
+    /// What stands for members that the text of a value leaves out.
+    constexpr auto MembersText = std::string_view { "{\u2026}" };
+
+    /// What stands for the fields that the text of a variant leaves out.
+    constexpr auto MoreFieldsText = std::string_view { "\u2026" };
+
+    /// Why a name that was not found may be one all the same.
+    constexpr auto MoreMembersText = std::string_view { "the structure has more members than are read" };
+
+    /// What rustc calls the first field of a variant or a structure whose fields have no names: `6` of
+    /// `Some(6)`.
+    constexpr auto FirstUnnamedField = std::string_view { "__0" };
+
     /// How many references may refer to each other: C++ has none that do.
     constexpr auto MostReferences = 32;
 
@@ -113,6 +129,26 @@ namespace
         return std::nullopt;
     }
 
+    /// Counts an entry of variants among the structures that one look-up of a member goes through: which
+    /// variant it is takes as long as one of them, and a structure has one such entry at most in what rustc
+    /// writes.
+    /// @param seen What the look-up has met.
+    /// @param place The entry.
+    /// @return Whether the look-up may go through it.
+    [[nodiscard]] bool mayGoThrough(std::unordered_set<uint64_t>& seen, uint32_t place)
+    {
+        seen.insert(place);
+        return seen.size() <= Types::MostStructures;
+    }
+
+    /// The entry of variants (DW_TAG_variant_part) that is at a place; nothing for any other entry.
+    [[nodiscard]] std::optional<dwarf::Entry> variantPartAt(dwarf::Unit const& unit, uint32_t place)
+    {
+        auto const entry = unit.entryAt(place);
+        return entry.has_value() && entry->tag() == Tag::VariantPart ? std::optional { *entry }
+                                                                     : std::nullopt;
+    }
+
     /// The first bytes at an address: as many as there are, and no more than asked for.
     [[nodiscard]] std::size_t readUpTo(IGuest& guest, uint64_t address, std::span<std::byte> into)
     {
@@ -128,6 +164,19 @@ namespace
         });
         auto const size = static_cast<std::size_t>(end - sizes.begin());
         return guest.readMemory(address, into.first(size)).has_value() ? size : 0;
+    }
+
+    /// Whether a pointer to a type of this kind leads to a value.
+    [[nodiscard]] bool isObject(TypeKind kind) noexcept
+    {
+        return kind != TypeKind::Void && kind != TypeKind::Function && kind != TypeKind::Unknown;
+    }
+
+    /// The text of a value whose members are not known, with the reason.
+    [[nodiscard]] std::string incompleteText(WhyIncomplete incomplete)
+    {
+        auto const why = reasonOf(incomplete);
+        return std::format("{}{}{}", IncompleteText, why.empty() ? "" : ": ", why);
     }
 
 } // namespace
@@ -270,7 +319,7 @@ std::optional<QuotedString> DwarfValue::stringAt(uint64_t address,
 
 std::string DwarfValue::pointerText(Type const& type, uint64_t address) const
 {
-    auto const target = _context->types.targetOf(type);
+    auto const target = _context->types.ownTargetOf(type);
     if (target.kind == TypeKind::Function)
     {
         auto const code = _context->guest.get().functionAt(address);
@@ -317,6 +366,40 @@ std::string DwarfValue::memberPointerText(Subject const& subject) const
 
 std::string DwarfValue::text()
 {
+    auto parts = PartTexts { .left = MostFieldsInText };
+    parts.textOf = [&parts](ITypedValue& part) {
+        return part.textWith(parts);
+    };
+    return textWith(parts);
+}
+
+std::string DwarfValue::variantText(Holder const& holder, PartTexts& parts) const
+{
+    auto const& [places, extent] = *holder.list;
+    auto const isWhole = extent == MemberList::Extent::Whole;
+    if (places.empty() && isWhole)
+        return holder.variant;
+    auto const first = places.empty() ? nullptr : childAt(holder.structure, places.front());
+    if (first == nullptr || first->_name != FirstUnnamedField)
+        return std::format("{} {}", holder.variant, MembersText);
+    auto result = std::string {};
+    for (auto const place: places)
+    {
+        auto const separator = result.empty() ? "" : ", ";
+        if (parts.left == 0 || result.size() > LongestText)
+        {
+            result += std::format("{}{}", separator, MoreFieldsText);
+            return std::format("{}({})", holder.variant, result);
+        }
+        --parts.left;
+        result += std::format("{}{}", separator, parts.textOf(*childAt(holder.structure, place)));
+    }
+    return std::format(
+        "{}({}{})", holder.variant, result, isWhole ? "" : std::format(", {}", MoreFieldsText));
+}
+
+std::string DwarfValue::textWith(PartTexts& parts)
+{
     auto const found = subject();
     if (!found.has_value())
         return std::string { found.error().text() };
@@ -324,17 +407,26 @@ std::string DwarfValue::text()
     auto const& type = found->type;
     switch (type.kind)
     {
-        case TypeKind::Incomplete: return std::string { IncompleteText };
+        case TypeKind::Incomplete: return incompleteText(type.whyIncomplete);
         case TypeKind::NullPointer: return std::string { NullText };
+        case TypeKind::Unit: return std::string { UnitText };
         case TypeKind::MemberPointer:
         case TypeKind::MethodPointer: return memberPointerText(*found);
         case TypeKind::Array:
         case TypeKind::Structure: {
-            // Never the texts of its members, so that no type makes this recurse.
+            // Never the texts of its members, but for the fields of a variant, of which there are a few.
             if (auto const kept = found->place.probe(_context->guest, type.bytes.value_or(1));
                 !kept.has_value())
                 return std::string { textOf(kept.error()) };
-            return childCount() == uint64_t { 0 } ? "{}" : "{\u2026}";
+            if (type.kind == TypeKind::Structure)
+            {
+                auto const holder = holderOf(*found);
+                if (!holder.has_value())
+                    return holder.error();
+                if (!holder->variant.empty())
+                    return variantText(*holder, parts);
+            }
+            return std::string { childCount() == uint64_t { 0 } ? "{}" : MembersText };
         }
         default: break;
     }
@@ -348,11 +440,109 @@ std::string DwarfValue::text()
     return scalarText(_context->types, type, found->bits, *value).value_or(notAvailable);
 }
 
-MemberList const& DwarfValue::members(Type const& type)
+std::shared_ptr<MemberList const> const& DwarfValue::members(Type const& type)
 {
     if (_members == nullptr)
         _members = _context->types.membersOf(type);
-    return *_members;
+    return _members;
+}
+
+std::expected<std::shared_ptr<DwarfValue>, std::string> DwarfValue::variantIn(
+    Subject const& structure,
+    std::expected<std::shared_ptr<VariantPart const>, WhyNoVariant> const& variants) const
+{
+    auto const unknown = [](WhyNoVariant why) {
+        return std::unexpected { std::format("{}: {}", textOf(Missing::NotAvailable), reasonOf(why)) };
+    };
+    if (!variants.has_value())
+        return unknown(variants.error());
+    auto value = Wide {};
+    if (auto const& discriminant = (*variants)->discriminant(); discriminant.has_value())
+    {
+        auto const read =
+            childAt(structure, discriminant->member)->_place.read(_context->guest, discriminant->form.bits);
+        if (!read.has_value())
+            return std::unexpected { std::string { textOf(read.error()) } };
+        value = *read;
+    }
+    auto const member = (*variants)->memberFor(value);
+    if (!member.has_value())
+        return unknown(member.error());
+    auto variant = childAt(structure, *member);
+    if (variant->_type.kind != TypeKind::Structure)
+        return unknown(WhyNoVariant::NotOneMember);
+    // rustc numbers the states of an `async fn`, and names their structures alone: `Suspend0`.
+    if (std::ranges::all_of(variant->_name, [](char each) { return each >= '0' && each <= '9'; }))
+        if (auto const name = nameOf(*variant->_type.actual); !name.empty())
+            variant->_name = shownName(name);
+    return variant;
+}
+
+std::expected<DwarfValue::Holder, std::string> DwarfValue::holderOf(Subject const& structure)
+{
+    auto const& list = members(structure.type);
+    auto plain = Holder { .structure = structure, .list = list };
+    if (list->places.size() != 1 || list->extent == MemberList::Extent::Cut)
+        return plain;
+    auto const only = variantPartAt(structure.type.actual->unit(), list->places.front());
+    if (!only.has_value())
+        return plain;
+    return variantIn(structure, _context->types.variantsOf(*only, structure.type.origin))
+        .transform([this](std::shared_ptr<DwarfValue> const& variant) {
+            return Holder { .structure = { .type = variant->_type, .place = variant->_place },
+                            .list = _context->types.membersOf(variant->_type),
+                            .variant = variant->_name };
+        });
+}
+
+std::string DwarfValue::whyUnknownMembers()
+{
+    auto const type = subjectType();
+    if (type.kind != TypeKind::Structure)
+        return {};
+    if (members(type)->extent == MemberList::Extent::Cut)
+        return std::string { MoreMembersText };
+    auto const found = subject();
+    if (!found.has_value())
+        return {};
+    auto share = Types::MostEntries;
+    auto seen = std::unordered_set<uint64_t> {};
+    return whyUnknownVariant(*found, seen, share);
+}
+
+std::string DwarfValue::whyUnknownVariant(Subject const& structure,
+                                          std::unordered_set<uint64_t>& seen,
+                                          uint32_t& share) const
+{
+    if (structure.type.kind != TypeKind::Structure || !seen.insert(structure.type.actual->offset()).second)
+        return {};
+    // memberOf() has not looked at more, either.
+    if (seen.size() > Types::MostStructures)
+        return std::string { MoreMembersText };
+    auto const list = _context->types.membersOf(structure.type, share);
+    if (list->extent == MemberList::Extent::Cut)
+        return std::string { MoreMembersText };
+    for (auto const place: list->places)
+    {
+        auto const entry = structure.type.actual->unit().entryAt(place);
+        auto const isVariant = entry.has_value() && entry->tag() == Tag::VariantPart;
+        if (!entry.has_value()
+            || (!isVariant
+                && ((entry->tag() != Tag::Inheritance && !nameOf(*entry).empty())
+                    || !Types::mayHaveMembers(*entry))))
+            continue;
+        if (isVariant && !mayGoThrough(seen, place))
+            return std::string { MoreMembersText };
+        auto const inner =
+            isVariant ? variantIn(structure, _context->types.variantsOf(*entry, structure.type.origin, share))
+                      : childAt(structure, place);
+        if (!inner.has_value())
+            return inner.error();
+        if (auto why = whyUnknownVariant({ .type = (*inner)->_type, .place = (*inner)->_place }, seen, share);
+            !why.empty())
+            return why;
+    }
+    return {};
 }
 
 ChildCount DwarfValue::childCount()
@@ -362,15 +552,24 @@ ChildCount DwarfValue::childCount()
         return 0;
     auto const& type = found->type;
     if (type.kind == TypeKind::Pointer)
-        return target() != nullptr ? 1 : 0;
+    {
+        // Nobody has asked for the child yet, so nothing looks for what describes its type.
+        auto const address = found->place.read(_context->guest, found->bits);
+        return address.has_value() && !address->isZero() && isObject(_context->types.ownTargetOf(type).kind)
+                   ? 1
+                   : 0;
+    }
     if (type.kind != TypeKind::Array && type.kind != TypeKind::Structure)
         return 0;
     if (!found->place.probe(_context->guest, type.bytes.value_or(1)).has_value())
         return 0;
     if (type.kind == TypeKind::Array)
         return type.count;
-    auto const& list = members(type);
-    return list.places.size() + (list.extent == MemberList::Extent::Cut ? 1 : 0);
+    return holderOf(*found)
+        .transform([](Holder const& holder) {
+            return holder.list->places.size() + (holder.list->extent == MemberList::Extent::Cut ? 1 : 0);
+        })
+        .value_or(0);
 }
 
 Children DwarfValue::children(uint64_t first, uint32_t count)
@@ -396,6 +595,8 @@ TypedChildren DwarfValue::typedChildren(uint64_t first, uint32_t count)
     result.values.reserve(static_cast<std::size_t>(end - first));
     auto const& type = found->type;
     auto const targetType = _context->types.targetOf(type);
+    // The guest may have changed since the children were counted, and with it the variant.
+    auto const holder = type.kind == TypeKind::Structure ? holderOf(*found).value_or(Holder {}) : Holder {};
     for (auto const index: std::views::iota(first, end))
     {
         if (type.kind == TypeKind::Array)
@@ -408,8 +609,9 @@ TypedChildren DwarfValue::typedChildren(uint64_t first, uint32_t count)
             if (auto pointee = target())
                 result.values.push_back(std::move(pointee));
         }
-        else if (auto const& places = members(type).places; index < places.size())
-            result.values.push_back(childAt(*found, places[static_cast<std::size_t>(index)]));
+        else if (index < holder.list->places.size())
+            result.values.push_back(
+                childAt(holder.structure, holder.list->places[static_cast<std::size_t>(index)]));
         else
             result.values.push_back(make(std::string { RestName }, Type {}, Place {}));
     }
@@ -420,13 +622,19 @@ std::shared_ptr<DwarfValue> DwarfValue::childAt(Subject const& structure, uint32
 {
     auto const found = structure.type.actual->unit().entryAt(place);
     if (!found.has_value() || found->tag() == Tag::VariantPart)
-        return make(std::string { RestName }, Type {}, Place {});
+    {
+        auto rest = make(std::string { RestName }, Type {}, Place {});
+        return found.has_value()
+                   ? variantIn(structure, _context->types.variantsOf(*found, structure.type.origin))
+                         .value_or(std::move(rest))
+                   : rest;
+    }
     auto const& entry = *found;
     auto const isStatic =
         entry.tag() == Tag::Variable || hasFlag(entry, At::Declaration) || hasFlag(entry, At::External);
     if (isStatic)
-        return staticMember(entry);
-    auto const type = _context->types.typeOf(entry);
+        return staticMember(entry, structure.type.origin);
+    auto const type = _context->types.typeOf(entry, structure.type.origin);
     auto name = shownName(nameOf(entry));
     if (name.empty() || entry.tag() == Tag::Inheritance)
     {
@@ -445,17 +653,16 @@ std::shared_ptr<DwarfValue> DwarfValue::childAt(Subject const& structure, uint32
     return make(std::move(name), type, memberPlace(structure, entry, type, width), width);
 }
 
-std::shared_ptr<DwarfValue> DwarfValue::staticMember(dwarf::Entry const& declaration) const
+std::shared_ptr<DwarfValue> DwarfValue::staticMember(dwarf::Entry const& declaration, Origin origin) const
 {
     auto name = shownName(nameOf(declaration));
-    auto type = _context->types.typeOf(declaration);
+    auto type = _context->types.typeOf(declaration, origin);
     auto const index = _context->types.names().indexOf(declaration.unit());
     auto const definition = index != nullptr ? index->definitionOf(declaration) : std::nullopt;
     if (definition.has_value())
     {
-        // An array may get its bound there.
-        if (type.kind == TypeKind::Incomplete)
-            type = _context->types.typeOf(*definition);
+        // An array may get its bound there, and the unit that defines it surely has the right type.
+        type = _context->types.typeOf(*definition);
         auto const location = definition->attribute(At::Location);
         if (location.has_value() && location->has_value())
             if (auto const expression = (*location)->asExpression())
@@ -535,6 +742,12 @@ std::expected<void, SymbolError> DwarfValue::write(std::string_view text)
     return writeScalar(_context->types, _context->guest, found->place, found->type, found->bits, text);
 }
 
+SourceLanguage DwarfValue::language()
+{
+    auto const type = subjectType();
+    return type.actual.has_value() ? Names::languageIn(type.actual->unit()) : SourceLanguage::Unknown;
+}
+
 std::string DwarfValue::plainTypeName()
 {
     auto const type = subjectType();
@@ -558,10 +771,12 @@ std::shared_ptr<DwarfValue> DwarfValue::memberOf(Subject const& structure,
     auto const list = _context->types.membersOf(structure.type, share);
     auto const& places = list->places;
     for (auto const place: places)
-        if (auto const entry = unit.entryAt(place);
-            entry.has_value() && entry->tag() != Tag::Inheritance && nameOf(*entry) == name)
+        if (auto const entry = unit.entryAt(place); entry.has_value() && entry->tag() != Tag::Inheritance
+                                                    && entry->tag() != Tag::VariantPart
+                                                    && nameOf(*entry) == name)
             return childAt(structure, place);
-    // The members of one without a name are those of this structure, so they hide those of the bases.
+    // The members of one without a name are those of this structure, so they hide those of the bases. So are
+    // the fields of the variant that it has, and only of that one; the variant itself has a name, too.
     for (auto const isBase: { false, true })
         for (auto const place: places)
         {
@@ -569,9 +784,20 @@ std::shared_ptr<DwarfValue> DwarfValue::memberOf(Subject const& structure,
             if (!entry.has_value() || (entry->tag() == Tag::Inheritance) != isBase
                 || (!isBase && !nameOf(*entry).empty()))
                 continue;
-            auto const child = childAt(structure, place);
+            auto const isVariant = entry->tag() == Tag::VariantPart;
+            if (isVariant ? !mayGoThrough(seen, place) : !Types::mayHaveMembers(*entry))
+                continue;
+            auto child =
+                isVariant
+                    ? variantIn(structure, _context->types.variantsOf(*entry, structure.type.origin, share))
+                          .value_or(nullptr)
+                    : childAt(structure, place);
+            if (child == nullptr)
+                continue;
             if (auto found = memberOf({ .type = child->_type, .place = child->_place }, name, seen, share))
                 return found;
+            if (isVariant && child->_name == name)
+                return child;
         }
     return nullptr;
 }
@@ -623,7 +849,7 @@ TypedValuePtr DwarfValue::target()
     if (!address.has_value() || address->isZero())
         return nullptr;
     auto const type = _context->types.targetOf(found->type);
-    if (type.kind == TypeKind::Void || type.kind == TypeKind::Function || type.kind == TypeKind::Unknown)
+    if (!isObject(type.kind))
         return nullptr;
     return make("*", type, Place::at(address->low));
 }
@@ -662,7 +888,8 @@ TypedValuePtr DwarfValue::objectAt(std::string_view typeName, uint64_t address)
     if (!holder.has_value())
         return nullptr;
     auto const entry = _context->types.names().typeNamed(holder->unit(), typeName, holder);
-    return entry.has_value() ? make("*", _context->types.of(entry), Place::at(address)) : nullptr;
+    return entry.has_value() ? make("*", _context->types.of(entry, type.origin), Place::at(address))
+                             : nullptr;
 }
 
 std::vector<std::string> DwarfValue::instancesOf(std::string_view templateName)
@@ -675,7 +902,9 @@ std::vector<std::string> DwarfValue::instancesOf(std::string_view templateName)
 std::optional<uint64_t> DwarfValue::typeKey()
 {
     auto const type = subjectType();
-    return type.actual.has_value() ? std::optional { type.actual->offset() } : std::nullopt;
+    // What is found by names from a type depends on how it was reached.
+    return type.actual.transform(
+        [&](dwarf::Entry const& entry) { return reachedKey(entry.offset(), type.origin); });
 }
 
 std::optional<uint64_t> DwarfValue::address()
@@ -689,7 +918,8 @@ std::optional<ValuePlace> DwarfValue::place()
     auto const found = subject();
     auto place = found.has_value() ? found->place.identity() : std::nullopt;
     if (place.has_value())
-        place->type = typeKey().value_or(0);
+        // One object is the same however it was reached.
+        place->type = static_cast<uint32_t>(typeKey().value_or(0));
     return place;
 }
 
@@ -793,7 +1023,7 @@ std::optional<QuotedString> DwarfValue::quoted(uint32_t longest)
     auto const found = subject();
     if (!found.has_value() || found->type.kind != TypeKind::Pointer)
         return std::nullopt;
-    auto const target = _context->types.targetOf(found->type);
+    auto const target = _context->types.ownTargetOf(found->type);
     auto const address = asUnsigned();
     if (target.kind != TypeKind::Character || target.textCharacter != TextCharacter::Yes
         || address.value_or(0) == 0)
@@ -811,10 +1041,9 @@ Lookup DwarfValue::child(std::string_view name, NameWalk& walk)
         return {};
     // The names of bases, and what cannot be looked up.
     auto result = IValue::child(name, walk);
-    if (!result.value.has_value() && type.kind == TypeKind::Structure
-        && members(type).extent == MemberList::Extent::Cut)
-        return { .certainty = Certainty::Uncertain,
-                 .detail = "the structure has more members than are read" };
+    if (!result.value.has_value())
+        if (auto why = whyUnknownMembers(); !why.empty())
+            return { .certainty = Certainty::Uncertain, .detail = std::move(why) };
     if (!result.value.has_value() && name == "*" && type.kind == TypeKind::Pointer)
         result.detail = whyNoTarget();
     return result;

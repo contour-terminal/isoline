@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 #include <isoline/symbols/detail/Entries.hpp>
 
+#include <algorithm>
+#include <array>
 #include <cstdint>
 #include <expected>
 #include <limits>
@@ -93,6 +95,14 @@ std::string_view nameOf(dwarf::Entry const& entry, At name)
     auto const attribute = entry.attribute(name);
     return attribute.has_value() && attribute->has_value() ? (*attribute)->asString(LongestName).value_or("")
                                                            : std::string_view {};
+}
+
+bool isOfNameless(std::string_view name) noexcept
+{
+    // What compilers write into such a name.
+    constexpr auto Parts = std::to_array<std::string_view>(
+        { "(anonymous", "{anonymous", "(unnamed", "<unnamed", "'unnamed", "(lambda", "<lambda", "'lambda" });
+    return std::ranges::any_of(Parts, [name](std::string_view part) { return name.contains(part); });
 }
 
 dwarf::Expected<std::optional<dwarf::Entry>> typeOf(dwarf::Entry const& entry)

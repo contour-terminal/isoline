@@ -7,6 +7,7 @@
 #include <cstdint>
 #include <format>
 #include <functional>
+#include <limits>
 #include <optional>
 #include <ranges>
 #include <set>
@@ -19,6 +20,7 @@
 #include <isoline/dwarf/Entry.hpp>
 #include <isoline/dwarf/testing/DebugGuest.hpp>
 #include <isoline/symbols/detail/Names.hpp>
+#include <isoline/symbols/detail/ReadMeter.hpp>
 #include <isoline/symbols/detail/UnitIndex.hpp>
 #include <isoline/symbols/testing/Description.hpp>
 
@@ -64,6 +66,56 @@ namespace
 using Texts = std::vector<std::string>;
 
 } // namespace
+
+TEST_CASE("Names.pointersWithANameOfTheirOwn", "[symbols]")
+{
+    constexpr auto Rust = uint64_t { 0x1c };
+    constexpr auto Cxx14 = uint64_t { 0x21 };
+    auto made = Description { {}, { number(At::Language, Rust) } };
+    auto const integer = made.integer();
+    auto const called = [&](std::string_view name) {
+        return made.add(Tag::PointerType, { named(name), ofType(integer) });
+    };
+    auto const reference = called("&mut i32");
+    auto const raw = called("*const i32");
+    auto const box = called("alloc::boxed::Box<dyn core::fmt::Debug, alloc::alloc::Global>");
+    auto const function =
+        made.add(Tag::PointerType, { named("fn(i32) -> i32"), ofType(made.add(Tag::SubroutineType, {})) });
+    auto const references = made.array(reference, { 3 });
+    auto const plain = made.leading(Tag::PointerType, reference);
+    auto const nameless = called("");
+    // Blanks are a part of the name.
+    auto const nested = called("*const *const u8");
+    auto const reader = called("fn(&i32) -> *const u8");
+
+    // clang names the type of the pointer to the virtual functions, which the source does not have.
+    made.unit({ number(At::Language, Cxx14) });
+    auto const table = made.add(Tag::PointerType, { named("__vtbl_ptr_type"), ofType(made.integer()) });
+    auto const toTable = made.leading(Tag::PointerType, table);
+    made.unit();
+    auto const untold = made.add(Tag::PointerType, { named("&i32"), ofType(made.integer()) });
+
+    auto const info = made.open();
+    auto const rows = std::to_array<std::pair<uint32_t, std::string_view>>({
+        { reference, "&mut i32" },
+        { raw, "*const i32" },
+        { box, "alloc::boxed::Box<dyn core::fmt::Debug, alloc::alloc::Global>" },
+        { function, "fn(i32) -> i32" },
+        { references, "&mut i32[3]" },
+        { plain, "&mut i32*" },
+        { nameless, "int*" },
+        { nested, "*const *const u8" },
+        { reader, "fn(&i32) -> *const u8" },
+        { table, "int*" },
+        { toTable, "int**" },
+        { untold, "int*" },
+    });
+    for (auto const& [type, name]: rows)
+    {
+        CAPTURE(name);
+        CHECK(typeName(info, type) == name);
+    }
+}
 
 TEST_CASE("Names.declarators", "[symbols]")
 {
@@ -465,6 +517,247 @@ TEST_CASE("Names.typesOfOneName", "[symbols]")
     CHECK_FALSE(names.typeNamed(unit, "Local").has_value());
     CHECK(nodeFor(user, "Plain").has_value());
     CHECK(nodeFor(user, "Packed<Local>") == packed);
+}
+
+TEST_CASE("Names.aTemplateArgumentIsFoundByItsTextInTheName", "[symbols]")
+{
+    auto made = Description {};
+    auto const integer = made.integer();
+    auto const local = [&] {
+        return made.add(Tag::StructureType, { named("Local"), number(At::ByteSize, 4) });
+    };
+    auto const first = local();
+    auto const second = local();
+    // A search finds no type without a name.
+    auto const array = made.array(integer, { 3 });
+    auto const userOf = [&](std::string_view name, std::initializer_list<uint32_t> arguments) {
+        auto const type = made.begin(Tag::StructureType, { named(name), number(At::ByteSize, 4) });
+        for (auto const argument: arguments)
+            made.add(Tag::TemplateTypeParameter, { ofType(argument) });
+        return type;
+    };
+    auto const same = userOf("Two<Local, Local>", { second, second });
+    made.end();
+    auto const different = userOf("Two<Local, Local>", { first, second });
+    made.end();
+    auto const mixed = userOf("Mixed<int[3], void, 3>", { array });
+    made.add(Tag::TemplateTypeParameter, {});
+    made.add(Tag::TemplateValueParameter, { ofType(integer), number(At::ConstValue, 3) });
+    made.end();
+    auto const info = made.open();
+    auto names = Names {};
+    auto const& unit = info.units().front();
+    auto const found = [&](uint32_t user, std::string_view name) {
+        return names.typeNamed(unit, name, info.entryAt(user).value()).transform(&dwarf::Entry::offset);
+    };
+    CHECK(found(same, "Local") == second);
+    CHECK_FALSE(found(different, "Local").has_value());
+    CHECK(found(mixed, "int[3]") == array);
+    CHECK_FALSE(found(mixed, "void").has_value());
+    // A number is no type.
+    CHECK_FALSE(found(mixed, "3").has_value());
+}
+
+TEST_CASE("Names.noOtherTypeIsTakenForATemplateArgument", "[symbols]")
+{
+    auto made = Description {};
+    auto const integer = made.integer();
+    auto const declared = made.add(Tag::StructureType, { named("Local"), flag(At::Declaration) });
+    auto const instance = [&](std::string_view name, std::initializer_list<uint32_t> arguments) {
+        auto const type = made.begin(Tag::StructureType, { named(name), number(At::ByteSize, 4) });
+        for (auto const argument: arguments)
+            made.add(Tag::TemplateTypeParameter, { ofType(argument) });
+        made.end();
+        return type;
+    };
+    auto const plain = instance("Buf<Local>", { declared });
+    auto const packed =
+        made.begin(Tag::StructureType, { named("Pack<int, Local>"), number(At::ByteSize, 4) });
+    made.add(Tag::TemplateTypeParameter, { ofType(integer) });
+    made.begin(Tag::GNUTemplateParameterPack, { named("T") });
+    made.add(Tag::TemplateTypeParameter, { ofType(declared) });
+    made.end();
+    made.end();
+    // Its entry does not say what it is made of.
+    auto const bare = instance("Bare<Local>", {});
+    // The type is not written in the name as an argument of it alone.
+    auto const deeper = instance("Buf<Box<Local>>", { instance("Box<Local>", { declared }) });
+    // One whose type cannot be read.
+    auto const broken = instance("Buf<Local>", { 0x7FFF'FFFF });
+    // An unrelated type of the name.
+    made.begin(Tag::Subprogram, { named("other") });
+    auto const other = made.add(Tag::StructureType, { named("Local"), number(At::ByteSize, 8) });
+    made.end();
+    // One that is made of this one, though not by an argument of its own.
+    auto const deeperOther = instance("Buf<Box<Local>>", { instance("Box<Local>", { other }) });
+    auto const user = made.add(Tag::StructureType, { named("User"), number(At::ByteSize, 4) });
+    auto const info = made.open();
+    auto names = Names {};
+    auto const found = [&](uint32_t type) {
+        return names.typeNamed(info.units().front(), "Local", info.entryAt(type).value())
+            .transform(&dwarf::Entry::offset);
+    };
+    CHECK(found(plain) == declared);
+    CHECK(found(packed) == declared);
+    CHECK_FALSE(found(bare).has_value());
+    CHECK_FALSE(found(broken).has_value());
+    CHECK_FALSE(found(deeper).has_value());
+    CHECK(found(deeperOther) == other);
+    // What is in a function is not meant outside of it.
+    CHECK_FALSE(found(user).has_value());
+}
+
+TEST_CASE("Names.aTypeOfAFunctionIsFoundOnlyFromThere", "[symbols]")
+{
+    auto made = Description {};
+    auto const type = [&](std::string_view name, std::initializer_list<uint32_t> arguments = {}) {
+        auto const place = made.begin(Tag::StructureType, { named(name), number(At::ByteSize, 4) });
+        for (auto const argument: arguments)
+            made.add(Tag::TemplateTypeParameter, { ofType(argument) });
+        made.end();
+        return place;
+    };
+    auto const outside = type("User");
+    auto const global = type("Global");
+    // The function is written twice, with a type in each.
+    auto const function = made.begin(Tag::Subprogram, { named("function") });
+    auto const local = type("Local");
+    auto const inside = type("User");
+    made.begin(Tag::Subprogram, { named("inner") });
+    auto const deeper = type("Deeper");
+    auto const deepest = type("User");
+    made.end();
+    made.end();
+    made.begin(Tag::Subprogram, { refers(At::AbstractOrigin, function) });
+    auto const inCopy = type("User");
+    made.end();
+    made.begin(Tag::Subprogram, { named("other") });
+    auto const elsewhere = type("User");
+    auto const elsewhereWithOne = type("Box<Global, User>", { global, inside });
+    made.end();
+    auto const withOne = type("Box<User>", { inside });
+    auto const withOther = type("Box<User>", { elsewhere });
+    auto const info = made.open();
+    auto names = Names {};
+    auto const& unit = info.units().front();
+    auto const found = [&](std::string_view name, uint32_t user) {
+        return names.typeNamed(unit, name, info.entryAt(user).value()).transform(&dwarf::Entry::offset);
+    };
+    for (auto const user: { inside, deepest, inCopy, withOne, elsewhereWithOne })
+        CHECK(found("Local", user) == local);
+    for (auto const user: { outside, elsewhere, withOther })
+        CHECK_FALSE(found("Local", user).has_value());
+    CHECK(found("Deeper", deepest) == deeper);
+    CHECK_FALSE(found("Deeper", inside).has_value());
+    for (auto const user: { outside, inside, deepest, elsewhere, withOne })
+        CHECK(found("Global", user) == global);
+    CHECK(names.typeNamed(unit, "Local").transform(&dwarf::Entry::offset) == local);
+}
+
+TEST_CASE("Names.oneOfTwoArgumentsOfANameIsNotTaken", "[symbols]")
+{
+    // `Both<A<Local>, A<Local>>` with two types of the name, of which one is just declared.
+    auto made = Description {};
+    auto const instance = [&](std::string_view name, std::initializer_list<uint32_t> arguments) {
+        auto const type = made.begin(Tag::StructureType, { named(name), number(At::ByteSize, 4) });
+        for (auto const argument: arguments)
+            made.add(Tag::TemplateTypeParameter, { ofType(argument) });
+        made.end();
+        return type;
+    };
+    auto const declared = made.add(Tag::StructureType, { named("Local"), flag(At::Declaration) });
+    auto const described = made.add(Tag::StructureType, { named("Local"), number(At::ByteSize, 4) });
+    auto const first = instance("A<Local>", { declared });
+    auto const second = instance("A<Local>", { described });
+    auto const both = instance("Both<A<Local>, A<Local>>", { first, second });
+    auto const same = instance("Both<A<Local>, A<Local>>", { second, second });
+    auto const info = made.open();
+    auto names = Names {};
+    auto const found = [&](uint32_t user) {
+        return names.typeNamed(info.units().front(), "Local", info.entryAt(user).value())
+            .transform(&dwarf::Entry::offset);
+    };
+    CHECK_FALSE(found(both).has_value());
+    CHECK(found(same) == described);
+}
+
+TEST_CASE("Names.whatIsFoundForAUserIsKept", "[symbols]")
+{
+    // A type of many entries, whose arguments and what they are made of take a walk over all of them.
+    auto made = Description {};
+    auto const integer = made.integer();
+    auto const declared = made.add(Tag::StructureType, { named("Local"), flag(At::Declaration) });
+    auto const user = made.begin(Tag::StructureType, { named("Buf<Local>"), number(At::ByteSize, 4) });
+    made.add(Tag::TemplateTypeParameter, { ofType(declared) });
+    for ([[maybe_unused]] auto const index: std::views::iota(0, 1000))
+        made.member("member", integer, 0);
+    made.end();
+    auto const node = made.add(Tag::StructureType, { named("Node"), number(At::ByteSize, 4) });
+    auto const info = made.open();
+    auto const& unit = info.units().front();
+    auto const entry = info.entryAt(user).value();
+    // The bytes that one look-up reads.
+    auto const readBy = [&](Names& names, std::string_view name, std::optional<uint64_t> wanted) {
+        auto const meter = ReadMeter { info.counters(), std::numeric_limits<uint32_t>::max() };
+        auto const before = meter.left();
+        CHECK(names.typeNamed(unit, name, entry).transform(&dwarf::Entry::offset) == wanted);
+        return before - meter.left();
+    };
+    struct Row
+    {
+        std::string_view name;
+        std::optional<uint64_t> place;
+        uint64_t least; ///< Bytes to look for it: all entries, or the name of the user.
+    };
+    // One that is an argument, one that is not, and one that there is not.
+    auto const rows =
+        std::vector<Row> { { "Local", declared, 1000 }, { "Node", node, 1000 }, { "Lost", {}, 0 } };
+    auto names = Names {};
+    for (auto const& row: rows)
+    {
+        CAPTURE(row.name);
+        CHECK(readBy(names, row.name, row.place) > row.least);
+    }
+    for (auto const& row: rows)
+    {
+        CAPTURE(row.name);
+        CHECK(readBy(names, row.name, row.place) == 0);
+    }
+    // It counts, and is let go of like the others.
+    auto const kept = names.keptBytes();
+    names.trim(0);
+    CHECK(names.keptBytes() == 0);
+    names.trim(kept);
+    CHECK(readBy(names, "Local", declared) > 1000);
+    // Where there is room for the index alone, each look-up reads again.
+    auto small = Names {};
+    CHECK(small.indexOf(unit) != nullptr);
+    small.trim(small.keptBytes());
+    for ([[maybe_unused]] auto const time: { 1, 2 })
+        CHECK(readBy(small, "Local", declared) > 1000);
+    // What was looked for without an index may be found with one.
+    auto without = Names { { .unitBytes = 0 } };
+    CHECK_FALSE(without.typeNamed(unit, "Node", entry).has_value());
+    CHECK(readBy(without, "Node", {}) > 0);
+}
+
+TEST_CASE("Names.argumentsThatEndInDamageAreNotTold", "[symbols]")
+{
+    // The first unit has the type, and the entries of the second one end within a pack.
+    auto made = Description {};
+    made.add(Tag::StructureType, { named("Local"), number(At::ByteSize, 8) });
+    made.unit();
+    auto const local = made.add(Tag::StructureType, { named("Local"), number(At::ByteSize, 8) });
+    auto const cut = made.begin(Tag::StructureType, { named("Pack<Local>"), number(At::ByteSize, 4) });
+    made.begin(Tag::GNUTemplateParameterPack, { named("T") });
+    made.add(Tag::TemplateTypeParameter, { ofType(local) });
+    made.builder().section(dwarf::SectionId::Info).uleb(0xffff);
+    made.close();
+    auto const info = made.open();
+    auto names = Names {};
+    auto const& unit = info.units().front();
+    CHECK(names.typeNamed(unit, "Local").has_value());
+    CHECK_FALSE(names.typeNamed(unit, "Local", info.entryAt(cut).value()).has_value());
 }
 
 TEST_CASE("Names.eachWayToATypeWithinTheArguments", "[symbols]")

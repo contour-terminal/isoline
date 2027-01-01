@@ -2,11 +2,13 @@
 #include <isoline/symbols/detail/TypePattern.hpp>
 
 #include <algorithm>
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <expected>
 #include <format>
 #include <optional>
+#include <ranges>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -44,18 +46,67 @@ namespace
         return inside.starts_with('*') || inside.starts_with('&') || inside.contains("::*");
     }
 
+    /// One row of SliceTable: how the name of a slice begins, and what patterns for it are looked up by.
+    struct SliceRow
+    {
+        std::string_view opening;
+        std::string_view key;
+    };
+
+    /// The slices of Rust.
+    constexpr auto SliceTable = std::to_array<SliceRow>({
+        { .opening = "[", .key = "[_]" },
+        { .opening = "&[", .key = "&[_]" },
+        { .opening = "&mut [", .key = "&mut [_]" },
+    });
+
+    /// The texts of Rust that are written like a reference.
+    constexpr auto TextNames = std::to_array<std::string_view>({ "&str", "&mut str" });
+
+    /// Takes a slice of Rust apart that a name begins with.
+    /// @param end Receives what is behind it; it is not touched if there is none.
+    /// @return It; nothing if the name does not begin with one, and for an array, `[i32; 3]`.
+    [[nodiscard]] std::optional<TemplateName> takeSlice(std::string_view name, std::size_t& end)
+    {
+        auto const row = std::ranges::find_if(
+            SliceTable, [&](SliceRow const& each) { return name.starts_with(each.opening); });
+        if (row == SliceTable.end())
+            return std::nullopt;
+        auto const begin = row->opening.size();
+        auto depth = 1;
+        for (auto const at: std::views::iota(begin, name.size()))
+        {
+            auto const character = name[at];
+            if (character == ';' && depth == 1)
+                return std::nullopt;
+            depth += character == '[' ? 1 : 0;
+            depth -= character == ']' ? 1 : 0;
+            if (depth > 0)
+                continue;
+            if (at == begin)
+                return std::nullopt;
+            end = at + 1;
+            return TemplateName { .base = row->key, .arguments = { name.substr(begin, at - begin) } };
+        }
+        return std::nullopt;
+    }
+
     /// Takes the name of an array apart. The first of its bounds is that of the array itself, and the others
     /// are those of its elements: `int[2][3]` has two of `int[3]`.
     /// @param element Receives the name of an element, if it does not stand in @p name in one piece.
     [[nodiscard]] std::optional<TemplateName> splitArray(std::string_view name, std::string& element)
     {
+        // The brackets of a slice are no bounds: `&[int][3]` has three of `&[int]`.
+        auto slice = std::size_t { 0 };
+        static_cast<void>(takeSlice(name, slice));
         auto open = name.rfind('[');
-        while (open != std::string_view::npos && open > 0 && name[open - 1] == ']')
+        while (open != std::string_view::npos && open > slice && name[open - 1] == ']')
             open = name.rfind('[', open - 1);
         if (open == std::string_view::npos || open == 0)
             return std::nullopt;
         auto const base = name.substr(0, name.find_last_not_of(' ', open - 1) + 1);
-        if (endsWithPointer(base))
+        // Rust writes a reference to an array as `&[i32; 3]`: there is no element before the bracket.
+        if (endsWithPointer(base) || base == "&" || base == "&mut")
             return std::nullopt;
         auto const close = name.find(']', open);
         auto const further = name.substr(close + 1);
@@ -66,10 +117,13 @@ namespace
                                              name.substr(open + 1, close - open - 1) } };
     }
 
-    /// Takes a name with arguments apart, an array included.
+    /// Takes a name with arguments apart, an array and a slice included.
     /// @param element What a part of the result may lie in; it must live as long.
     [[nodiscard]] std::optional<TemplateName> split(std::string_view name, std::string& element)
     {
+        auto end = std::size_t { 0 };
+        if (auto slice = takeSlice(name, end); slice.has_value() && end == name.size())
+            return slice;
         return name.ends_with(']') ? splitArray(name, element) : splitTemplate(name);
     }
 
@@ -195,6 +249,16 @@ std::optional<std::vector<std::string>> TypePattern::match(std::string_view name
 {
     auto found = std::vector<std::string> {};
     return matches(_root, name, found) ? std::optional { std::move(found) } : std::nullopt;
+}
+
+TypePattern::Values TypePattern::values() const noexcept
+{
+    if (std::ranges::contains(TextNames, _root.text))
+        return Values::Some;
+    if (std::ranges::contains(SliceTable, _root.text, &SliceRow::key))
+        return _root.text.starts_with('&') ? Values::Some : Values::NoneOfASlice;
+    // What is left of a name with a star in it, or of a pointer.
+    return _root.text.find_first_of("*&") == std::string::npos ? Values::Some : Values::NoneOfAPointer;
 }
 
 std::string TypePattern::keyOf(std::string_view name)

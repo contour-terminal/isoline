@@ -401,6 +401,8 @@ TEST_CASE("dap.LiveVariables: at every stop a client is shown what the sources s
              { .name = "shapes-o0-v5", .source = "shapes.cpp" },
              { .name = "scalars-o0-v4", .source = "scalars.c" },
              { .name = "kinds-o0-v4", .source = "kinds.cpp" },
+             // Of classes that another source file describes.
+             { .name = "homed-o0-v5", .source = "homed.cpp" },
              { .name = "inlined-o2-v5", .source = "inlined.cpp", .beingDeclared = "narrow" },
          })
         DYNAMIC_SECTION(guest.name)

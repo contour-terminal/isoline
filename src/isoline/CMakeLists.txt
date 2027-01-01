@@ -671,6 +671,9 @@ target_link_libraries(isoline_core PUBLIC isoline_cache)
 isoline_apply_target_policy(isoline_core)
 # After the policy: the native features' flags follow the warning set (cmake/IsolineLanguageFeatures.cmake).
 isoline_apply_language_features(isoline_core)
+# Its compiles that take the most memory, a few at a time.
+include(IsolineCompilePool)
+isoline_pool_heavy_compiles(isoline_core "${CMAKE_CURRENT_SOURCE_DIR}")
 
 add_subdirectory(numerics)
 add_subdirectory(compiler)

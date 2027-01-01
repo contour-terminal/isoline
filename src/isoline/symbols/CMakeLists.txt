@@ -26,6 +26,8 @@ target_sources(isoline_symbols
         detail/Characters.hpp
         detail/CodeFunctions.cpp
         detail/CodeFunctions.hpp
+        detail/CompleteTypes.cpp
+        detail/CompleteTypes.hpp
         detail/DwarfTarget.cpp
         detail/DwarfTarget.hpp
         detail/DwarfValue.cpp
@@ -104,6 +106,8 @@ target_sources(isoline_symbols
         detail/Variables.hpp
         detail/VariableSource.cpp
         detail/VariableSource.hpp
+        detail/VariantPart.cpp
+        detail/VariantPart.hpp
         detail/Wide.cpp
         detail/Wide.hpp
         DwarfSymbols.cpp
