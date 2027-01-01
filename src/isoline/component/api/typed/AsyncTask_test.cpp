@@ -5,6 +5,7 @@
 #include <core/async/AsyncQueue.hpp>
 #include <core/async/Cancellation.hpp>
 #include <core/async/IExecutor.hpp>
+#include <core/async/Offload.hpp>
 #include <core/async/ResumeOn.hpp>
 #include <core/async/StopToken.hpp>
 #include <core/async/Task.hpp>
@@ -176,6 +177,24 @@ struct RecordArgument
     {
         *seen = x;
         co_return;
+    }
+};
+
+/// A component that imports `host: async func(x: string) -> u32` and exports it again.
+constexpr auto TextGuest = std::string_view { R"((component
+  (import "host" (func $host async (param "x" string) (result u32)))
+  (export "host" (func $host))))" };
+
+/// A body that keeps its text while a job for a pool waits for a thread, as a path operation does; a stop
+/// does not end it, since the job may run already.
+struct MeasureOnPool
+{
+    core::async::IExecutor* pool; ///< Where the job runs.
+
+    [[nodiscard]] core::async::Task<uint32_t> operator()(std::string text) const
+    {
+        co_return co_await core::async::offload(
+            pool, pool, [text = std::move(text)] { return static_cast<uint32_t>(text.size()); });
     }
 };
 
@@ -473,4 +492,62 @@ TEST_CASE("AsyncTask.failedTaskYieldsItsFailureAtOnce")
     REQUIRE_FALSE(result.has_value());
     CHECK(result.error().kind == failure.kind);
     CHECK(result.error().code == failure.code);
+}
+
+// The arguments stay charged to the store while the host has them: until the call settles, or as long as its
+// Task runs on for a caller, or a store, that is gone.
+TEST_CASE("AsyncTask.argumentsStayChargedUntilTheTaskEnds")
+{
+    constexpr auto TextBytes = std::size_t { 64 } << 10U;
+    using TextRig = BasicRig<uint32_t(std::string), TextGuest>;
+    isoline::fiber::testing::requireFiberBackends();
+    auto executor = core::async::testing::ManualExecutor {};
+    auto rig = std::make_optional<TextRig>(
+        makeTaskHostFunction<uint32_t(std::string)>(MeasureOnPool { .pool = &executor }));
+    auto const live = [values = rig->store.liveValues()] {
+        auto const budget = values.lock();
+        return budget == nullptr ? uint64_t { 0 } : budget->live();
+    };
+    auto const before = live();
+    auto const start = [&rig] {
+        auto const function = lookup(*rig->instance, "host");
+        REQUIRE(function.has_value());
+        auto builder = rig->instance->argumentsFor(*function);
+        REQUIRE(builder.has_value());
+        builder->string(std::string(TextBytes, 'x'));
+        auto const args = builder->finish();
+        REQUIRE(args.has_value());
+        auto started = rig->store.callAsync(*function, *args);
+        REQUIRE(started.has_value());
+        return std::move(*started);
+    };
+    {
+        auto settled = start();
+        CHECK(live() >= before + TextBytes);
+        CHECK(executor.drain() > 0);
+        CHECK(rig->store.runUntil(settled) == RunOutcome::Done);
+        CHECK(u32Of(settled.takeResults()) == TextBytes);
+    }
+    CHECK(live() == before);
+
+    // Cancelled, the Task still waits for its job, and the job still has the text.
+    {
+        auto cancelled = start();
+        REQUIRE(cancelled.cancel().has_value());
+        CHECK(live() >= before + TextBytes);
+        CHECK(executor.drain() > 0);
+        CHECK(rig->store.runUntil(cancelled) == RunOutcome::Done);
+    }
+    CHECK(live() == before);
+
+    // So it is with the store gone, whose budget then counts just that.
+    {
+        auto const pending = start();
+        CHECK(pending.state() == PendingState::Running);
+    }
+    rig.reset();
+    CHECK(live() >= TextBytes);
+    CHECK(live() < (2 * TextBytes) + 4'096);
+    CHECK(executor.drain() > 0);
+    CHECK(live() == 0);
 }

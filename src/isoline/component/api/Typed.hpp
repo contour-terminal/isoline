@@ -3387,7 +3387,8 @@ namespace detail
         explicit TypedAsyncHostFunction(F body): _body { std::move(body) } {}
 
         /// Reads the arguments as Params (HostFailure{ArgumentMismatch} when one is not of its type) and
-        /// starts the body with them and the call's typed end.
+        /// starts the body with them and the call's typed end, which keeps what they are charged until the
+        /// call settles: the body may hold them as long.
         [[nodiscard]] std::expected<void, isoline::api::HostFailure> start(
             HostComponentContext& context,
             canonical::Values args,
@@ -3398,6 +3399,7 @@ namespace detail
             auto values = readSequence<Params...>(RootRange { args });
             if (!values)
                 return std::unexpected { argumentMismatch() };
+            completion->holdArguments(std::move(args).takeCharge());
             auto typed = TypedCompletion<Result> { std::move(completion) };
             return std::apply(
                 [&](auto&... value) {

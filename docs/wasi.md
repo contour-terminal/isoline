@@ -328,7 +328,8 @@ fails the build until it has a row.
 `loop`, `too-many-links`, `message-size`, `name-too-long`, `no-device`, `no-entry`, `no-lock`,
 `insufficient-memory`, `insufficient-space`, `not-directory`, `not-empty`, `not-recoverable`, `unsupported`,
 `no-tty`, `no-such-device`, `overflow`, `not-permitted`, `pipe`, `read-only`, `invalid-seek`, `text-file-busy`,
-`cross-device`), and the one without a case of its own:
+`cross-device`). A path of more than 98,301 bytes, longer than any system takes (Windows' 32,767 UTF-16 units), is
+`name-too-long` before it waits for a thread. The one without a case of its own:
 
 | core-cpp | WIT |
 | --- | --- |
@@ -365,7 +366,8 @@ exceeded, or the native standard streams or file system that cannot be made. `is
 `NetErrorCode` (`Timeout` `timeout`, `BadHandle` `invalid-state`, `ConnReset` `connection-reset`, `ConnRefused`
 `connection-refused`, `AddressInUse` `address-in-use`, `AddressNotAvail` `address-not-bindable`, `HostUnreach`
 `remote-unreachable`, `PermissionDenied` `access-denied`, `Unsupported` `not-supported`, `MessageTooLarge`
-`datagram-too-large`, `ResourceExhausted` `out-of-memory`, every other `other` with its words), and for a
+`datagram-too-large`, which a datagram of more than 65,527 bytes is before it is queued, `ResourceExhausted`
+`out-of-memory`, every other `other` with its words), and for a
 `SystemError` this OS's rows (`SocketSystemRows<OS>.cpp`):
 
 | System code | WIT |

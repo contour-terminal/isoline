@@ -36,6 +36,7 @@ using isoline::component::canonical::BudgetScope;
 using isoline::component::canonical::ChargedVector;
 using isoline::component::canonical::equal;
 using isoline::component::canonical::LiveBytesBudget;
+using isoline::component::canonical::LiveCharge;
 using isoline::component::canonical::Ownership;
 using isoline::component::canonical::ResourceTypeIndex;
 using isoline::component::canonical::ResourceValue;
@@ -1208,6 +1209,32 @@ TEST_CASE("LiveBytesBudget.chargesWholeOrNothing")
     CHECK_FALSE(budget.charge(1).has_value());
     budget.release(100);
     CHECK(budget.live() == 0);
+}
+
+TEST_CASE("LiveCharge.movesWhatItHoldsAndGivesItBackOnce")
+{
+    auto const budget = budgetOf(100);
+    REQUIRE(budget->charge(70).has_value());
+    auto first = std::optional<LiveCharge> { std::in_place, budget, uint64_t { 40 } };
+    {
+        // Its bytes go along, and the one they came from gives nothing back when it ends.
+        auto moved = std::move(*first);
+        first.reset();
+        CHECK(budget->live() == 70);
+        // Assigned over, it gives its own back.
+        moved = LiveCharge { budget, 30 };
+        CHECK(budget->live() == 30);
+        moved.release();
+        CHECK(budget->live() == 0);
+        // So that its end gives nothing back again: that would be more than the budget holds.
+        REQUIRE(budget->charge(5).has_value());
+        moved.release();
+    }
+    CHECK(budget->live() == 5);
+    {
+        auto const last = LiveCharge { budget, 5 };
+    }
+    CHECK(budget->live() == 0);
 }
 
 TEST_CASE("LiveBytesBudget.hostCallWithinTheStore")

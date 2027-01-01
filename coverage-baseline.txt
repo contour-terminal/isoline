@@ -1675,7 +1675,6 @@ exclude src/isoline/wasi/sockets/HostTcpSocket.cpp store-refused-end the store r
 exclude src/isoline/wasi/sockets/HostTcpSocket.cpp store-refused-own the store refused to adopt the host's object as an own: only past its handle cap (ComponentLimits::maxHandles), which no test's store reaches
 exclude src/isoline/wasi/sockets/HostUdpSocket.cpp ip-endpoints-only an endpoint that is no IP one: wasi:sockets and the policed network deal in IP addresses only (the WIT's ip-socket-address, the resolvers' IP answers), so none reaches here
 exclude src/isoline/wasi/sockets/HostUdpSocket.cpp lane-left-once a send's turn left by a waiter the lane no longer holds: LaneTurn leaves each waiter once, and only it does
-exclude src/isoline/wasi/sockets/HostUdpSocket.cpp out-of-memory a std::bad_alloc caught: only a host out of memory throws it, which no test can make the host do; the call fails with HostMemoryExhausted
 exclude src/isoline/wasi/sockets/HostUdpSocket.cpp udp-disconnect-refused connect(AF_UNSPEC) dissolving a connected UDP socket's association refused: it fails only for a closed descriptor
 exclude src/isoline/wasi/sockets/HostUdpSocket.cpp udp-receive-refused a datagram receive the OS failed: only an ICMP error queued on a connected socket (ECONNREFUSED) or a closed descriptor fails it, and the Udp tests' peers are bound and open
 exclude src/isoline/wasi/sockets/SocketOptions.hpp exhaustive-switch the fall-through after a switch whose every case returns; -Wswitch makes a new enumerator without a case a build error

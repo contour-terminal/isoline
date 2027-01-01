@@ -1315,7 +1315,14 @@ TEST_CASE("AsyncHost.aMovedFromStoreRefusesEachOperation")
     auto const exported = rig.function("sync");
     auto const arguments = rig.argumentsOf(exported);
     CHECK(rig.store->pendingCallCount() == 1);
+    auto const held = rig.store->used(isoline::api::Limit::InstanceBytes);
     auto const moved = ComponentStore { std::move(*rig.store) };
+    // It holds nothing of any limit, nor values; the other has all of it.
+    CHECK(held > 0);
+    CHECK(rig.store->used(isoline::api::Limit::InstanceBytes) == 0);
+    CHECK(moved.used(isoline::api::Limit::InstanceBytes) == held);
+    CHECK(rig.store->liveValues().expired());
+    CHECK_FALSE(moved.liveValues().expired());
     CHECK(rig.store->pendingCallCount() == 0);
     CHECK(moved.pendingCallCount() == 1);
     CHECK(failureOf(rig.store->tick()).failure == ComponentCallFailure::StoreDeleted);

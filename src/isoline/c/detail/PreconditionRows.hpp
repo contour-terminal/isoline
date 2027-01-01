@@ -215,6 +215,9 @@ inline constexpr auto PreconditionRows = std::to_array<PreconditionRow>({
     { .site = "isoline::component::api::Destination::writeDirect", .guard = "isoline_stream_destination_write", .code = 0 },
     { .site = "isoline::component::api::Source::readDirect", .guard = "isoline_stream_source_read", .code = 0 },
     { .site = "isoline::component::canonical::Values::~Values", .guard = "*", .code = 0 },
+    // What an asynchronous host function's arguments are charged, given back as the call settles or its host's end
+    // goes, on any path: exactly what was charged, which is nothing for a C host function and something for WASI's.
+    { .site = "isoline::component::canonical::LiveCharge::~LiveCharge", .guard = "*", .code = 0 },
     { .site = "isoline::component::canonical::ValueBuilder::~ValueBuilder", .guard = "*", .code = 0 },
     // WASI (P17b Task 10): the host defines its interfaces in the linker's own arena, from types its bindings
     // generated; a store's WASI context draws its seed from the system's random source, which does not fail on a

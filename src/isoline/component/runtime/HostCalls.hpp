@@ -148,6 +148,13 @@ class IHostCompletion
     /// Precondition (checked): none was registered.
     virtual void onCancel(std::function<void()> callback) noexcept = 0;
 
+    /// Keeps @p arguments, the charge of the call's arguments, for a host that made its own objects of them:
+    /// given back when the host settles the call, or with this completion, and not before, though the caller
+    /// cancelled the call or the store is gone. On the thread that started the call, before another has this
+    /// completion; once.
+    /// @param arguments What the arguments were charged (canonical::Values::takeCharge()).
+    virtual void holdArguments(canonical::LiveCharge arguments) noexcept = 0;
+
   protected:
     IHostCompletion() = default;
     IHostCompletion(IHostCompletion const&) = default;
@@ -174,13 +181,25 @@ class HostCompletion final: public IHostCompletion
     ~HostCompletion() override { _settlement->abandon(); }
 
     /// @copydoc IHostCompletion::resolve
-    void resolve(ResultProducer produce) noexcept override { _settlement->settle(std::move(produce)); }
+    void resolve(ResultProducer produce) noexcept override
+    {
+        _arguments.release();
+        _settlement->settle(std::move(produce));
+    }
 
     /// @copydoc IHostCompletion::fail
-    void fail(isoline::api::HostFailure failure) noexcept override { _settlement->settle(failure); }
+    void fail(isoline::api::HostFailure failure) noexcept override
+    {
+        _arguments.release();
+        _settlement->settle(failure);
+    }
 
     /// @copydoc IHostCompletion::cancelled
-    void cancelled() noexcept override { _settlement->settleCancelled(); }
+    void cancelled() noexcept override
+    {
+        _arguments.release();
+        _settlement->settleCancelled();
+    }
 
     /// @copydoc IHostCompletion::onCancel
     void onCancel(std::function<void()> callback) noexcept override
@@ -188,8 +207,15 @@ class HostCompletion final: public IHostCompletion
         _settlement->onCancel(std::move(callback));
     }
 
+    /// @copydoc IHostCompletion::holdArguments
+    void holdArguments(canonical::LiveCharge arguments) noexcept override
+    {
+        _arguments = std::move(arguments);
+    }
+
   private:
     std::shared_ptr<HostSettlement> _settlement;
+    canonical::LiveCharge _arguments {}; ///< What the host's objects made of the arguments count for.
 };
 
 /// The store's end of one asynchronous host call: whom it reports to, and how its results are typed. The work

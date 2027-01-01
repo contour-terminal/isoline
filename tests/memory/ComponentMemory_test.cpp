@@ -9,6 +9,11 @@
 // through indices, so a hostile type graph is refused at its depth or effective size where it is
 // interned, holding no more than the types read so far.
 
+#include <core/async/IExecutor.hpp>
+#include <core/async/Offload.hpp>
+#include <core/async/Task.hpp>
+#include <core/async/testing/ManualExecutor.hpp>
+
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/generators/catch_generators.hpp>
 
@@ -40,6 +45,7 @@
 #include <isoline/component/api/Linker.hpp>
 #include <isoline/component/api/Typed.hpp>
 #include <isoline/component/api/testing/ApiFixtures.hpp>
+#include <isoline/component/api/typed/AsyncTask.hpp>
 #include <isoline/component/binary/Decoder.hpp>
 #include <isoline/component/binary/testing/Builder.hpp>
 #include <isoline/component/binary/testing/ComponentFixtures.hpp>
@@ -54,6 +60,7 @@
 #include <isoline/component/validate/ValidatedComponent.hpp>
 #include <isoline/component/validate/Validator.hpp>
 #include <isoline/component/validate/testing/CoreModuleValidator.hpp>
+#include <isoline/fiber/testing/SystemFiberStacks.hpp>
 
 using isoline::component::ComponentFeatureSet;
 using isoline::component::ComponentLimit;
@@ -1560,4 +1567,78 @@ TEST_CASE("HostStreams.createOutOfHeapMakesNothing", "[host-memory]")
     }
     CHECK(made);
     CHECK(refusals > 0U);
+}
+
+namespace
+{
+/// A body that keeps its text while a job for a pool waits for a thread; a stop does not end it.
+struct MeasureOnPool
+{
+    core::async::IExecutor* pool; ///< Where the job runs.
+
+    [[nodiscard]] core::async::Task<uint32_t> operator()(std::string text) const
+    {
+        co_return co_await core::async::offload(
+            pool, pool, [text = std::move(text)] { return static_cast<uint32_t>(text.size()); });
+    }
+};
+} // namespace
+
+// A host call that is cancelled may run on, as a path operation does that waits for a thread, and its Task
+// keeps the arguments. They count against the store's live values meanwhile: starting and cancelling calls
+// ends at the budget.
+TEST_CASE("ComponentMemory.cancelledCallsHoldTheirArguments")
+{
+    constexpr auto TextBytes = std::size_t { 64 } << 10U;
+    constexpr auto Budget = uint64_t { 1 } << 20U;
+    constexpr auto Margin = std::size_t { 512 } << 10U;
+    constexpr auto Guest = std::string_view { R"((component
+      (import "host" (func $host async (param "x" string) (result u32)))
+      (export "host" (func $host))))" };
+    namespace componentApi = isoline::component::api;
+    isoline::fiber::testing::requireFiberBackends();
+    auto pool = core::async::testing::ManualExecutor {};
+    auto harness = componentApi::testing::ApiHarness {};
+    auto const component = harness.load(
+        isoline::component::runtime::testing::componentOfText(Guest),
+        componentApi::ComponentConfig { .features = isoline::component::runtime::testing::asyncOptions(
+                                                        isoline::api::ExecutionEngine::Reference)
+                                                        .features });
+    auto linker = componentApi::Linker { componentApi::ComponentConfig {} };
+    constexpr auto Names = std::to_array<std::string_view>({ "x" });
+    auto const spec = componentApi::typed::asyncFunctionType<uint32_t(std::string)>(linker, {}, Names);
+    REQUIRE(spec.has_value());
+    REQUIRE(linker
+                .defineAsyncFunction("host",
+                                     *spec,
+                                     componentApi::typed::makeTaskHostFunction<uint32_t(std::string)>(
+                                         MeasureOnPool { .pool = &pool }))
+                .has_value());
+    auto store = harness.store(ComponentLimits { .maxLiveValueBytes = Budget });
+    auto instance = store.instantiate(component, linker);
+    REQUIRE(instance.has_value());
+    auto const function = componentApi::testing::lookup(*instance, "host");
+    REQUIRE(function.has_value());
+
+    auto const scope = AllocationScope {};
+    auto started = std::size_t { 0 };
+    for ([[maybe_unused]] auto const round: std::views::iota(0, 200))
+    {
+        auto builder = instance->argumentsFor(*function);
+        REQUIRE(builder.has_value());
+        builder->string(std::string(TextBytes, 'x'));
+        auto const arguments = builder->finish();
+        if (!arguments)
+            break;
+        auto pending = store.callAsync(*function, *arguments);
+        if (!pending)
+            break;
+        ++started;
+        std::ignore = pending->cancel();
+    }
+    INFO(std::format("{} calls, {} bytes held", started, scope.peakBytes()));
+    CHECK(started > 1);
+    CHECK(started < Budget / TextBytes);
+    CHECK(scope.peakBytes() <= Budget + Margin);
+    CHECK(pool.drain() > 0);
 }

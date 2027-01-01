@@ -69,6 +69,13 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
   chunks get smaller, and a stream past it fails at once with the error its interface has for it
   ([wasi.md](docs/wasi.md)). What small writes to a WASI 0.2 output stream queue takes little more than its bytes now;
   single bytes took 73 times theirs.
+- **The arguments of an asynchronous host call count against `maxLiveValueBytes` until the call is done.** They counted
+  only until it started, so a guest that started and cancelled calls with long strings could make the host keep any
+  number of them. A host function of your own that copies its arguments keeps the charge with
+  `IHostCompletion::holdArguments()`, which an implementation of `IHostCompletion` must now have
+  ([embedding.md](docs/embedding.md)).
+- **A path of more than 98,301 bytes is `name-too-long` and a datagram of more than 65,527 `datagram-too-large`** before
+  the call waits for a thread or for the socket, on every system.
 - **`isoline serve` no longer crashes when it is stopped while a request waits for a store**
   (`--max-concurrent-requests`, `--memory-budget`). Such a request may still be served within `--drain-timeout`, and is
   refused after it.

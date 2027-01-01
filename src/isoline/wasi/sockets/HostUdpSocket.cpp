@@ -26,6 +26,10 @@ namespace
     /// The largest datagram a receive takes: the WIT's "theoretical maximum length of the data is 64 KiB".
     constexpr auto MaxDatagramBytes = std::size_t { 65'535 };
 
+    /// The most bytes a datagram carries: what UDP's 16-bit length says, less its header. IPv4 carries 20
+    /// fewer.
+    constexpr auto MaxDatagramPayload = MaxDatagramBytes - 8;
+
     /// @return The error-code of @p error, without words.
     [[nodiscard]] types::ErrorCode codeOf(SocketError error)
     {
@@ -184,9 +188,12 @@ core::async::Task<typed::HostResult<UnitAnswer>> HostUdpSocket::send(
     else if (!core->remote)
         co_return UnitAnswer { std::unexpect, codeOf(SocketError::InvalidArgument) };
 
+    // One that no network carries does not wait for its turn, which would keep it for nothing.
+    if (data.size() > MaxDatagramPayload)
+        co_return UnitAnswer { std::unexpect, codeOf(SocketError::DatagramTooLarge) };
     auto waiter = core->sends.enter();
     if (waiter == nullptr)
-        co_return UnitAnswer { std::unexpect, codeOf(SocketError::OutOfMemory) }; // uncovered(out-of-memory)
+        co_return UnitAnswer { std::unexpect, codeOf(SocketError::OutOfMemory) };
     auto const turn = LaneTurn { core->sends, waiter };
     co_await core->sends.awaitTurn(waiter);
     auto payload = std::vector<std::byte>(data.size());

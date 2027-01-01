@@ -229,7 +229,7 @@ how much that is and how many requests fit. It is the sum of:
 | Tables | 1,000,000 elements of 16 bytes: 15.3 MiB |
 | The stacks of 16 fibers, whole | the host's part, 1 MiB each (more in a debug build's deterministic mode); with `--engine compiled` also the guest's: 1 MiB each, or what the deterministic mode needs for the limits above |
 | Calls in progress, with `--engine interpreter` or `reference` | their most, on the heap ([interpreter.md](interpreter.md#calls-frames-and-the-slot-stack)) |
-| Live component values: the strings, lists, streams and futures the host holds for the guest | 16 MiB (`maxLiveValueBytes`) |
+| Live component values: the strings, lists, streams and futures the host holds for the guest, and the arguments of its calls to the host until each is done, also where it was cancelled | 16 MiB (`maxLiveValueBytes`) |
 | Handles, and what the host keeps for each | 16,384 handles (`maxHandles`) in at most 1,000 component instances (`maxComponentInstances`): 8 MiB |
 | wasi:http fields, requests and responses, those a client or a server sent among them | 4 MiB (`maxHttpHostBytes`) |
 | What the host holds of the guest's streams: the chunks it took from the guest or read for it, and what moves them | 1 MiB (`maxStreamHostBytes`): 128 streams at once in any case, or 64 HTTP bodies, seven of them with a whole chunk of 64 KiB, the others with smaller ones |
@@ -247,9 +247,9 @@ component, but a component may instantiate one core module many times, and then 
 instances would take more than 64 MiB is refused (exit 126), and one that takes a request past `--memory-budget` is
 refused as any budget below one request is (exit 125), both before the serve listens.
 
-A chunk may outlive its request, when a peer or the reader of the serve's standard output stands still. It holds no
-place among the requests then, and the serve does not wait for it when it stops, but it counts against the budget by its
-own size until it is gone.
+A chunk may outlive its request, when a peer or the reader of the serve's standard output stands still, and so may the
+arguments of a call to the host that waits for a file. Such a rest holds no place among the requests then, and the serve
+does not wait for it when it stops, but it counts against the budget by its own size until it is gone.
 
 In a release build on x86-64 that is, with the default budget of 4 GiB:
 

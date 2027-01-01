@@ -218,7 +218,8 @@ namespace
     };
 
     /// Has @p slot's admission count what @p store's WASI context leaves behind: the chunks of its streams,
-    /// its queued output and its wasi:http objects, which what moves them keeps past the store.
+    /// its queued output and its wasi:http objects, which what moves them keeps past the store; and the
+    /// arguments of the host calls that still run.
     void leaveCounted(AdmissionSlot& slot, componentApi::ComponentStore& store)
     {
         auto call = componentApi::HostComponentContext { store };
@@ -228,6 +229,10 @@ namespace
                 auto const left = held.lock();
                 return left == nullptr ? uint64_t { 0 } : uint64_t { left->held() };
             });
+        slot.leaves([values = store.liveValues()] {
+            auto const left = values.lock();
+            return left == nullptr ? uint64_t { 0 } : left->live();
+        });
     }
 
     /// A store per request (D9), each admitted first (503 when there is no room) and leased (Task 16). The

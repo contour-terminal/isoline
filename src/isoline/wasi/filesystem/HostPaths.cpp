@@ -96,6 +96,24 @@ namespace
         return descriptor == nullptr ? nullptr : descriptor->share();
     }
 
+    /// The most bytes of a path any system takes: Windows' 32,767 UTF-16 units, of at most three bytes of
+    /// UTF-8 each. Linux and macOS take 4,096 and 1,024.
+    constexpr auto MaxPathBytes = std::size_t { 32'767 } * 3;
+
+    /// Whether @p path is one no system takes: refused before it waits for a thread of the blocking pool,
+    /// which would keep it for nothing.
+    [[nodiscard]] bool isTooLong(std::string const& path) noexcept
+    {
+        return path.size() > MaxPathBytes;
+    }
+
+    /// The result of a call whose path isTooLong().
+    template <typename T>
+    [[nodiscard]] std::expected<T, ErrorCode> nameTooLong()
+    {
+        return std::expected<T, ErrorCode> { std::unexpect, fsErrorOf(core::fs::FsErrorCode::NameTooLong) };
+    }
+
     /// The failure of a call whose handle names no descriptor.
     [[nodiscard]] isoline::api::HostFailure noObject() noexcept
     {
@@ -107,6 +125,8 @@ core::async::Task<typed::HostResult<std::expected<typed::Unit, ErrorCode>>> Host
     typed::HostCall /*call*/, std::string path)
 {
     auto const descriptor = _descriptor;
+    if (isTooLong(path))
+        co_return nameTooLong<typed::Unit>();
     co_return unitOf(
         co_await descriptor->createDirectoryAt(std::move(path), core::fs::CreationAccess::Default));
 }
@@ -115,6 +135,8 @@ core::async::Task<typed::HostResult<std::expected<types::DescriptorStat, ErrorCo
     typed::HostCall /*call*/, types::PathFlags pathFlags, std::string path)
 {
     auto const descriptor = _descriptor;
+    if (isTooLong(path))
+        co_return nameTooLong<types::DescriptorStat>();
     auto const stat = co_await descriptor->statAt(policyOf(pathFlags), std::move(path));
     if (!stat)
         co_return std::expected<types::DescriptorStat, ErrorCode> { std::unexpect, fsErrorOf(stat.error()) };
@@ -129,6 +151,8 @@ core::async::Task<typed::HostResult<std::expected<typed::Unit, ErrorCode>>> Host
     types::NewTimestamp dataModificationTimestamp)
 {
     auto const descriptor = _descriptor;
+    if (isTooLong(path))
+        co_return nameTooLong<typed::Unit>();
     co_return unitOf(co_await descriptor->setTimesAt(policyOf(pathFlags),
                                                      std::move(path),
                                                      newTimestampOf(dataAccessTimestamp),
@@ -146,6 +170,8 @@ core::async::Task<typed::HostResult<std::expected<typed::Unit, ErrorCode>>> Host
     auto const target = shareOf(call, *_environment.types, newDescriptor);
     if (target == nullptr)
         co_return std::unexpected { noObject() };
+    if (isTooLong(oldPath) || isTooLong(newPath))
+        co_return nameTooLong<typed::Unit>();
     co_return unitOf(co_await descriptor->linkAt(
         policyOf(oldPathFlags), std::move(oldPath), target.get(), std::move(newPath)));
 }
@@ -165,6 +191,8 @@ HostDescriptor::openAt(typed::HostCall call,
     requireStoreOnLoopThread(*environment.loop);
     // The call's context is the store's, which stays where it is: kept for the adoption after the open.
     auto context = call.context();
+    if (isTooLong(path))
+        co_return nameTooLong<typed::Own<types::IDescriptor>>();
     auto opened = co_await descriptor->openAt(
         policyOf(pathFlags), std::move(path), openFlagsOf(openFlags), childRightsOf(openFlags, flags));
     if (!opened)
@@ -196,6 +224,8 @@ core::async::Task<typed::HostResult<std::expected<std::string, ErrorCode>>> Host
     using Result = std::expected<std::string, ErrorCode>;
     auto const descriptor = _descriptor;
     auto const* const pathPolicy = _environment.pathPolicy;
+    if (isTooLong(path))
+        co_return nameTooLong<std::string>();
     auto target = co_await descriptor->readlinkAt(std::move(path));
     if (!target)
         co_return Result { std::unexpect, fsErrorOf(target.error()) };
@@ -209,6 +239,8 @@ core::async::Task<typed::HostResult<std::expected<typed::Unit, ErrorCode>>> Host
     typed::HostCall /*call*/, std::string path)
 {
     auto const descriptor = _descriptor;
+    if (isTooLong(path))
+        co_return nameTooLong<typed::Unit>();
     co_return unitOf(co_await descriptor->removeDirectoryAt(std::move(path)));
 }
 
@@ -222,6 +254,8 @@ core::async::Task<typed::HostResult<std::expected<typed::Unit, ErrorCode>>> Host
     auto const target = shareOf(call, *_environment.types, newDescriptor);
     if (target == nullptr)
         co_return std::unexpected { noObject() };
+    if (isTooLong(oldPath) || isTooLong(newPath))
+        co_return nameTooLong<typed::Unit>();
     co_return unitOf(co_await descriptor->renameAt(std::move(oldPath), target.get(), std::move(newPath)));
 }
 
@@ -229,6 +263,8 @@ core::async::Task<typed::HostResult<std::expected<typed::Unit, ErrorCode>>> Host
     typed::HostCall /*call*/, std::string oldPath, std::string newPath)
 {
     auto const descriptor = _descriptor;
+    if (isTooLong(oldPath) || isTooLong(newPath))
+        co_return nameTooLong<typed::Unit>();
     co_return unitOf(co_await descriptor->symlinkAt(std::move(oldPath), std::move(newPath)));
 }
 
@@ -236,6 +272,8 @@ core::async::Task<typed::HostResult<std::expected<typed::Unit, ErrorCode>>> Host
     typed::HostCall /*call*/, std::string path)
 {
     auto const descriptor = _descriptor;
+    if (isTooLong(path))
+        co_return nameTooLong<typed::Unit>();
     co_return unitOf(co_await descriptor->unlinkFileAt(std::move(path)));
 }
 
@@ -256,6 +294,8 @@ core::async::Task<typed::HostResult<std::expected<types::MetadataHashValue, Erro
 {
     using Result = std::expected<types::MetadataHashValue, ErrorCode>;
     auto const descriptor = _descriptor;
+    if (isTooLong(path))
+        co_return nameTooLong<types::MetadataHashValue>();
     auto const hash = co_await descriptor->metadataHashAt(policyOf(pathFlags), std::move(path));
     if (!hash)
         co_return Result { std::unexpect, fsErrorOf(hash.error()) };
