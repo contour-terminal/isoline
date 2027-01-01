@@ -49,7 +49,7 @@ Wasmtime is the oracle of results and traps for import-free modules whose export
 | P5b-c's SIMD, by hand: integer, float, lanes and memory, shuffles, relaxed SIMD on any operands; at every tier of the host's target, lane 2 at each tier's recorded relaxed choices | `simd/*.wat` | `Differential.simdCorpusAgrees` (unit) |
 | Divergences once found | `regressions/<seed>.wasm` | `CorpusReplay.everyRegressionAgrees` (unit) |
 | 10'000 `wasm-tools smith` modules, each with its canonical twin | `out/corpus/differential/` (never committed) | `ctest -L differential` |
-| Modules of the fuzz generator | `tests/fuzz/` (`ModuleGenerator.hpp`) | `isoline_differential_fuzzer` (`docs/fuzzing.md`) |
+| Modules of the fuzz generator | `tests/fuzz/` (`ModuleGenerator.hpp`) | `isoline_differential_fuzzer`, and `isoline_differential_linked_fuzzer` for linked pairs (`docs/fuzzing.md`) |
 
 The unit run (`isoline_differential_test`, label `unit`) compares every spec binary on every engine, both
 lanes and both observation modes. ThreadSanitizer is too slow for all of them within the test's timeout, so

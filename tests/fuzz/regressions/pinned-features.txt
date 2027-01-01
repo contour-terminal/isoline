@@ -18,6 +18,10 @@ set p5b-a sign-extension nontrapping-float-to-int multi-value reference-types bu
 # The live CompiledGeneratorFeatures from that flip on.
 set p5b-c sign-extension nontrapping-float-to-int multi-value reference-types bulk-memory simd relaxed-simd tail-call extended-const function-references multi-memory exception-handling memory64 branch-hinting annotations wide-arithmetic custom-page-sizes
 
+# P20b's compiled features: P5b-c's with GC, which the compiler compiles since P20b. The live
+# CompiledGeneratorFeatures from that flip on.
+set p20b sign-extension nontrapping-float-to-int multi-value reference-types bulk-memory simd relaxed-simd tail-call extended-const function-references multi-memory exception-handling memory64 branch-hinting annotations wide-arithmetic custom-page-sizes gc
+
 input compile/generated-artifact-cap-13685f68e5bf.bin p5
 input compile/generated-artifact-cap-141545285132.bin p5
 input compile/generated-artifact-cap-198a91a1482e.bin p5
@@ -53,3 +57,8 @@ input differential/timeout-sweep-per-throw-b.bin p5
 input differential/timeout-wide-functions-production.bin p5
 input differential/timeout-stress-global-roots.bin p5b-c
 input differential/timeout-stress-every-allocation.bin p5b-c
+input differential_linked/cross-back-into-consumer.bin p20b
+input differential_linked/cross-calls-and-references.bin p20b
+input differential_linked/cross-tail-calls.bin p20b
+input differential_linked/seed-0-empty.bin p20b
+input differential_linked/seed-1-ff.bin p20b

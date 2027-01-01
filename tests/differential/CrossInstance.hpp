@@ -4,8 +4,8 @@
 // Pairs of instances in one store, a consumer whose imports are a provider's exports, as the differential
 // harness compares them: the calls between them cross instances, so that a callee runs in its own instance's
 // context and a caller gets its own back after a call into the other one (P5b Decision D7, the dispatch
-// rows' context load). The fuzz targets generate one module at a time (docs/fuzzing.md); these pairs are what
-// stands in for a linked-pair target until it exists.
+// rows' context load). They run beside isoline_differential_linked_fuzzer, whose pairs are generated from its
+// input (docs/fuzzing.md, "Linked pairs").
 
 #include <cstdint>
 #include <expected>

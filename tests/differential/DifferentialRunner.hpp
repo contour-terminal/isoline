@@ -246,7 +246,8 @@ enum class Applicability : uint8_t
 {
     Compared,          ///< It loads, and its imports can be bound alike in every store.
     Invalid,           ///< It does not decode or validate under the corpus's features: no engine runs it.
-    UnsupportedImport, ///< An import names a concrete heap or a non-nullable reference (checkImports()).
+    UnsupportedImport, ///< An import names a concrete heap or a non-nullable reference, or an export that an
+                       ///< earlier module of the run does not have (checkImports()).
 };
 
 /// The proposals whose bodies the harness refuses to compare: validate::UnrunnableProposals but GC, which
@@ -256,9 +257,18 @@ inline constexpr auto ComparedUnrunnableProposals =
 
 /// Whether @p module is compared, and loads it.
 /// @param module The module's bytes.
+/// @param earlier The modules of its run instantiated before it, which it may import from; none for a module
+///                that runs alone.
 /// @return The validated module, or why it is not compared.
 [[nodiscard]] std::expected<std::shared_ptr<validate::ValidatedModule const>, Applicability>
-loadForComparison(std::span<std::byte const> module);
+loadForComparison(std::span<std::byte const> module, std::span<LoadedModule const> earlier = {});
+
+/// Whether every one of @p modules is compared, and loads them: loadForComparison() of each after the ones
+/// before it.
+/// @param modules The run's modules, in the order they are instantiated.
+/// @return The loaded modules, or why the first that is not compared is not.
+[[nodiscard]] std::expected<std::vector<LoadedModule>, Applicability> loadForComparison(
+    std::span<LinkedModule const> modules);
 
 /// The step budget of a generated module that throws (a throw or a throw_ref in a body), in place of
 /// FuzzLimits.maxSteps: every throw on a full exception arena collects it, and a collection charges no step
@@ -332,12 +342,20 @@ struct ParticipantObservation
 /// @return Its verdict.
 [[nodiscard]] Verdict verdictOf(std::expected<Verdict, Divergence> const& outcome) noexcept;
 
+/// The relaxed SIMD choices a DifferentialRunner of @p participants adds its first participant at: each that
+/// another one computes and the first does not, once. The one rule of what is added: the runner adds by it,
+/// and laneLimitsFor() counts by it.
+/// @param participants The participants the runner is given, the expected one first.
+/// @return The choices, one per participant added, in the order they are added.
+[[nodiscard]] std::vector<numerics::RelaxedChoicePolicy> addedReferenceChoices(
+    std::span<Participant const> participants);
+
 /// Runs a module on every participant and compares what each observed with the first participant's, field
 /// by field (Comparison.hpp's ObservationFields), by the lane's rule for the module (LaneRules). A
 /// participant whose relaxed SIMD choices (Participant::relaxed) are not the first one's is compared with the
 /// first one at its choices instead (Participant::atRelaxedChoices), which the runner adds as a participant
-/// of its own, once per such choices: in lane 2 the reference at the production choices of compiled code,
-/// beside the reference at the profile the interpreters compute.
+/// of its own, once per such choices (addedReferenceChoices()): in lane 2 the reference at the production
+/// choices of compiled code, beside the reference at the profile the interpreters compute.
 ///
 /// Each participant gets a fresh store of the limits, the same RecordingHost imports, and, in the observed
 /// mode, a poll observer that counts the polls of each call and interrupts the store as planned. The module
@@ -348,6 +366,11 @@ struct ParticipantObservation
 /// run. A participant that refused a deferred feature makes the run Inconclusive, as does, under
 /// NanValuesTolerated, a difference in a call after which the memories differ solely in NaN words (what it
 /// read of them is the CPU's); any other difference the rule does not tolerate is a Finding.
+///
+/// A run may link several modules (LinkedModule) in each store, a provider before the consumer that imports
+/// what it exports: they are instantiated in their order, then every one's exports are called and every
+/// one's state is read after each call, so that what a call into another instance does, and what it leaves
+/// of its caller's, is compared. A module that runs alone is a run of one.
 class DifferentialRunner
 {
   public:
@@ -418,6 +441,25 @@ class DifferentialRunner
         std::span<std::byte const> argumentSeed,
         std::span<ParticipantObservation const> first = {}) const;
 
+    /// run() of modules linked in one store.
+    /// @param modules The modules, in the order they are instantiated.
+    /// @param argumentSeed What the calls' arguments are derived from.
+    /// @param nans What the modules' floats may carry.
+    /// @return As run().
+    [[nodiscard]] std::expected<Verdict, Divergence> run(std::span<LinkedModule const> modules,
+                                                         std::span<std::byte const> argumentSeed,
+                                                         ModuleNans nans = ModuleNans::Arbitrary) const;
+
+    /// observe() of modules linked in one store: what every other observe() comes to.
+    /// @param modules The loaded modules, in the order they are instantiated.
+    /// @param argumentSeed What the calls' arguments are derived from.
+    /// @param first As the observe() that takes it; none by default.
+    /// @return Each participant's observation in each mode (unobserved first).
+    [[nodiscard]] std::vector<ParticipantObservation> observe(
+        std::span<LoadedModule const> modules,
+        std::span<std::byte const> argumentSeed,
+        std::span<ParticipantObservation const> first = {}) const;
+
     /// Compares what observe() returned of @p module: each participant's observation with the first
     /// participant's of the same mode, field by field, by the lane's rule for a module of @p nans, and that
     /// of a participant with an exact peer (Participant::exactPeer) with its peer's too, exactly. What run()
@@ -434,21 +476,32 @@ class DifferentialRunner
         std::span<ParticipantObservation const> observations,
         ModuleNans nans = ModuleNans::Arbitrary) const;
 
-  private:
-    /// The module a comparison loads once, and only for a memory divergence; none until then.
-    using LoadedModule =
-        std::optional<std::expected<std::shared_ptr<validate::ValidatedModule const>, Applicability>>;
+    /// compare() of modules linked in one store: what the other compare() comes to.
+    /// @param modules The modules, in the order they are instantiated.
+    /// @param argumentSeed The seed observe() was given.
+    /// @param observations observe()'s observations of the modules.
+    /// @param nans What the modules' floats may carry.
+    /// @return As compare().
+    [[nodiscard]] std::expected<Verdict, Divergence> compare(
+        std::span<LinkedModule const> modules,
+        std::span<std::byte const> argumentSeed,
+        std::span<ParticipantObservation const> observations,
+        ModuleNans nans = ModuleNans::Arbitrary) const;
 
-    /// @p loaded, loading @p module into it first where it holds none.
-    [[nodiscard]] static LoadedModule::value_type const& loadedModule(LoadedModule& loaded,
-                                                                      std::span<std::byte const> module);
+  private:
+    /// The modules a comparison loads once, and only for a memory divergence; none until then.
+    using LoadedModules = std::optional<std::expected<std::vector<LoadedModule>, Applicability>>;
+
+    /// @p loaded, loading @p modules into it first where it holds none.
+    [[nodiscard]] static LoadedModules::value_type const& loadedModules(
+        LoadedModules& loaded, std::span<LinkedModule const> modules);
 
     /// Compares @p actual's observation with @p expected's, of the same mode, field by field by @p rule: what
     /// compare() does per participant. A memory divergence names the first offset that differs, from both
-    /// participants run once more on @p module (loaded into @p loaded).
+    /// participants run once more on @p modules (loaded into @p loaded).
     /// @return The verdict, or the divergence.
-    [[nodiscard]] std::expected<Verdict, Divergence> comparePair(LoadedModule& loaded,
-                                                                 std::span<std::byte const> module,
+    [[nodiscard]] std::expected<Verdict, Divergence> comparePair(LoadedModules& loaded,
+                                                                 std::span<LinkedModule const> modules,
                                                                  std::span<std::byte const> argumentSeed,
                                                                  ParticipantObservation const& expected,
                                                                  ParticipantObservation const& actual,

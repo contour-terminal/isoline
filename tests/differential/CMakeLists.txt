@@ -30,7 +30,8 @@ else()
 endif()
 
 add_library(isoline_differential STATIC
-            Arguments.cpp Comparison.cpp Corpus.cpp DifferentialRunner.cpp ObservedReference.cpp ProcessRunner.cpp
+            Arguments.cpp Comparison.cpp Corpus.cpp Crossings.cpp DifferentialRunner.cpp ObservedReference.cpp
+            ProcessRunner.cpp
             Reach.cpp
             ${isolineProcessRunnerSource} RecordingHost.cpp ThreadsCpuClock.cpp ${isolineThreadsCpuClockSource}
             ThreadsObservation.cpp ThreadsRunner.cpp TypedInvocation.cpp WasmtimeOracle.cpp
@@ -74,7 +75,7 @@ isoline_apply_target_policy(isoline_threads_runner_standin TEST)
 
 add_executable(isoline_differential_test
                CorpusReplay_test.cpp CrossInstance.cpp CrossInstance_test.cpp DifferentialRunner_test.cpp
-               ProcessRunner_test.cpp WasmtimeOracle_test.cpp
+               LinkedModules_test.cpp ProcessRunner_test.cpp WasmtimeOracle_test.cpp
                ThreadsCpuClock_test.cpp ThreadsSettle_test.cpp WorkBudget_test.cpp)
 target_link_libraries(isoline_differential_test PRIVATE isoline_differential core::platform Catch2::Catch2WithMain)
 # The tests read their modules from the source tree: tests/spec's binaries, the edge modules, the

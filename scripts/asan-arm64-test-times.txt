@@ -233,6 +233,8 @@
 5.20 isoline_fuzz_test_guardpages
 5.19 spec.wasm3.core.memory64.memory_fill64
 5.07 isoline_differential_fuzzer.replay
+# Estimated, not measured, on 2026-12-31: as isoline_differential_fuzzer.replay, whose inputs are as long.
+5.07 isoline_differential_linked_fuzzer.replay
 4.86 spec.wasm3.core.bulk-memory.memory_copy
 4.67 isoline_test.EncodingSamples
 4.54 spec.wasm3.core.skip-stack-guard-page
@@ -834,6 +836,14 @@
 223.87 isoline_fuzz_test.ModuleGenerator.alwaysValidates
 205.48 isoline_fuzz_test.ModuleGenerator.compiledModeCompiles
 193.34 isoline_fuzz_test.ModuleGenerator.forcesCollections
+# Estimated, not measured, on 2026-12-31: from gcModulesValidate's, by what both took in a local msvc-debug run on x64.
+345.77 isoline_fuzz_test.ModuleGenerator.linkedPairsLink
+# Estimated, not measured, on 2026-12-31: from linkedPairsLink's, by what each took in a local msvc-debug run on x64.
+137.52 isoline_fuzz_test.Differential.linkedPairsAgree.0
+137.52 isoline_fuzz_test.Differential.linkedPairsAgree.1
+137.52 isoline_fuzz_test.Differential.linkedPairsAgree.2
+137.52 isoline_fuzz_test.Differential.linkedPairsAgree.3
+98.23 isoline_fuzz_test.Differential.linkedPairsCrossAsTheyRun
 # Estimated, not measured, on 2026-12-27: two of the 26 compiles of the runtime stub call's weight class.
 52.34 isoline_hostile.runtimeStubCallsStayWithinTheirWeightUnderWindowsAbi
 # Measured by CI on 2026-12-27, in run 52049296094 by itself: the C API's precondition scan.

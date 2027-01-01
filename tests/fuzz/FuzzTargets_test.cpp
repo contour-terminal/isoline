@@ -12,6 +12,7 @@
 #include <filesystem>
 #include <functional>
 #include <iterator>
+#include <memory>
 #include <optional>
 #include <ranges>
 #include <set>
@@ -21,17 +22,20 @@
 #include <utility>
 #include <vector>
 
+#include "DifferentialEntry.hpp"
 #include "FuzzRowOptions.hpp"
 #include "FuzzTargets.hpp"
 #include "ModuleGenerator.hpp"
 #include "PinnedInputs.hpp"
 #include "Seeds.hpp"
 #include <Corpus.hpp>
+#include <Crossings.hpp>
 #include <DifferentialRunner.hpp>
 #include <Observation.hpp>
 #include <WorkBudget.hpp>
 #include <isoline/Features.hpp>
 #include <isoline/binary/DecodeLimits.hpp>
+#include <isoline/binary/Opcode.hpp>
 #include <isoline/binary/testing/ModuleBuilder.hpp>
 #include <isoline/compiler/CompileError.hpp>
 #include <isoline/compiler/Compiler.hpp>
@@ -73,6 +77,16 @@ struct RegressionRow
     std::function<std::string(std::span<std::byte const>, FeatureSet)> failure;
 };
 
+/// What isoline_differential_linked_fuzzer compares by default: linked pairs whose compiled-mode modules draw
+/// from @p compiledFeatures.
+[[nodiscard]] fuzz::DifferentialSelection linkedSelection(FeatureSet compiledFeatures)
+{
+    return { .modes = {},
+             .participants = {},
+             .compiledFeatures = compiledFeatures,
+             .form = fuzz::DifferentialForm::LinkedPair };
+}
+
 /// Each target's regressions, one row per target.
 [[nodiscard]] std::vector<RegressionRow> regressionRows()
 {
@@ -90,6 +104,14 @@ struct RegressionRow
                                                                  .participants = {},
                                                                  .compiledFeatures = compiledFeatures,
                                                              });
+                  return outcome ? std::string {}
+                                 : outcome.error().participant + " in " + outcome.error().field;
+              } },
+        { .directory = "differential_linked",
+          .generated = ReplaysThroughGenerator::Yes,
+          .failure =
+              [](std::span<std::byte const> input, FeatureSet compiledFeatures) {
+                  auto const outcome = fuzz::runDifferential(input, linkedSelection(compiledFeatures));
                   return outcome ? std::string {}
                                  : outcome.error().participant + " in " + outcome.error().field;
               } },
@@ -313,6 +335,103 @@ TEST_CASE("DifferentialFuzzer.splitsTheSeedFromTheEntropy")
     CHECK(shortInput.moduleEntropy.empty());
 }
 
+namespace
+{
+
+/// The calls of @p input's linked pairs that cross instances while runDifferential() runs them, in every
+/// active lane, into @p crossings: on the reference alone, whose counting twin must agree with it.
+void countLinkedCrossings(std::span<std::byte const> input,
+                          FeatureSet compiledFeatures,
+                          std::shared_ptr<differential::Crossings> const& crossings)
+{
+    auto selection = linkedSelection(compiledFeatures);
+    selection.participants = [&, pairOf = linkedSelection(compiledFeatures)](differential::Lane lane) {
+        auto const& row = fuzz::DifferentialLanes[std::to_underlying(lane)];
+        auto const pair = fuzz::differentialPair(fuzz::splitDifferentialInput(input), row, pairOf);
+        auto const loaded = differential::loadForComparison(std::array {
+            differential::LinkedModule { .name = fuzz::ProviderModuleName, .bytes = pair.provider },
+            differential::LinkedModule { .name = "consumer", .bytes = pair.consumer } });
+        REQUIRE(loaded.has_value());
+        return std::vector { differential::referenceParticipant(),
+                             differential::crossingsParticipant(*loaded, crossings) };
+    };
+    auto const outcome = fuzz::runDifferential(input, selection);
+    if (!outcome)
+        UNSCOPED_INFO(outcome.error().participant << " in " << outcome.error().field << "\n  expected "
+                                                  << outcome.error().expected << "\n  actual   "
+                                                  << outcome.error().actual);
+    CHECK(outcome.has_value());
+}
+
+/// Requires that @p crossings holds each of the six call forms, and a call back into a waiting instance.
+void requireEveryCrossing(differential::Crossings& crossings)
+{
+    using enum binary::Opcode;
+    for (auto const opcode: { Call, CallIndirect, CallRef, ReturnCall, ReturnCallIndirect, ReturnCallRef })
+    {
+        INFO(binary::opcodeInfo(opcode).text);
+        CHECK(crossings.calls[opcode] > 0);
+    }
+    CHECK(crossings.back > 0);
+}
+
+} // namespace
+
+TEST_CASE("DifferentialFuzzer.linkedInputsCrossInstances")
+{
+    // An input of the linked form runs as the pair it generates, both modules in one store: its calls cross
+    // instances. An input of the lone form has no second instance to cross into.
+    constexpr auto Inputs = uint32_t { 24 };
+    auto const crossings = std::make_shared<differential::Crossings>();
+    for (auto const index: std::views::iota(uint32_t { 0 }, Inputs))
+    {
+        INFO("input " << index);
+        auto input = std::vector<std::byte>(std::size_t { 256 } + (std::size_t { index } * 37));
+        for (auto const offset: std::views::iota(std::size_t { 0 }, input.size()))
+            input[offset] = static_cast<std::byte>(
+                ((offset * 131U) + (std::size_t { index } * 17U) + (offset / 7U)) & 0xFFU);
+        countLinkedCrossings(input, fuzz::CompiledGeneratorFeatures, crossings);
+    }
+    auto calls = uint64_t { 0 };
+    for (auto const& [opcode, count]: crossings->calls)
+        calls += count;
+    CHECK(calls > 0);
+}
+
+TEST_CASE("FuzzRegressions.linkedInputsCross")
+{
+    // The committed pairs hold the target's replay to every crossing: each of the six call forms, and back.
+    auto const crossings = std::make_shared<differential::Crossings>();
+    for (auto const& pinned: pinnedInputs())
+        if (pinned.path.starts_with("differential_linked/"))
+        {
+            INFO(pinned.path);
+            countLinkedCrossings(
+                fileBytes(regressionsRoot() / pinned.path), pinned.compiledFeatures, crossings);
+        }
+    requireEveryCrossing(*crossings);
+}
+
+TEST_CASE("DifferentialEntry.refusesLinkedPairsOfGcModules")
+{
+    // A GC module imports no host functions, so no pair is generated in that mode: the row's flag is refused
+    // before the first input, and the lone form takes it.
+    auto const create = [](fuzz::DifferentialForm form) {
+        auto const flags =
+            std::to_array<std::string_view>({ "-isoline_participants=reference", "-isoline_features=gc" });
+        return fuzz::DifferentialEntry::create(
+            { .name = "target", .engines = fuzz::EngineSet::Explicit, .form = form, .triage = "none" },
+            flags);
+    };
+    auto const linked = create(fuzz::DifferentialForm::LinkedPair);
+    REQUIRE_FALSE(linked.has_value());
+    CHECK(linked.error().contains("gc"));
+    auto const lone = create(fuzz::DifferentialForm::LoneModule);
+    if (!lone)
+        UNSCOPED_INFO(lone.error());
+    CHECK(lone.has_value());
+}
+
 TEST_CASE("DifferentialFuzzer.enginesAgreeOnGeneratedModules")
 {
     constexpr auto Inputs = 24;
@@ -512,7 +631,7 @@ TEST_CASE("DifferentialFuzzer.boundsTheStressLanesCollections")
     auto const runner = differential::DifferentialRunner {
         participants,
         differential::Lane::Deterministic,
-        differential::laneLimitsFor(module, participants.size(), differential::thisBuild().slowdown),
+        differential::laneLimitsFor(module, participants, differential::thisBuild().slowdown),
         {}
     };
     auto const observations = runner.observe(module, differential::seedBytes(split.seed));
@@ -733,25 +852,32 @@ TEST_CASE("DifferentialFuzzer.replayRunsWithTheFuzzersLimits")
     // isoline-differential-replay runs a module within the limits the fuzzer ran it with: a finding that
     // exhausts its step budget (a module that throws, or one with a long body: fuzzLimitsFor()) reproduces,
     // and shrink-predicate.py keeps it. Pinned on generated modules whose limits are not FuzzLimits'.
-    auto const& row = fuzz::DifferentialLanes.front();
-    auto bounded = 0;
-    for (auto const index: std::views::iota(uint32_t { 0 }, uint32_t { 200 }))
+    for (auto const& row: fuzz::DifferentialLanes)
     {
-        auto entropy = std::vector<std::byte> {};
-        for (auto const offset: std::views::iota(uint32_t { 0 }, uint32_t { 512 }))
-            entropy.push_back(static_cast<std::byte>(((index * 131U) + (offset * 7U)) & 0xFFU));
-        auto const input = fuzz::DifferentialInput { .seed = index, .moduleEntropy = entropy };
-        auto const module = fuzz::differentialModule(input, row);
-        auto const seed = differential::seedBytes(index);
-        auto const fuzzer = fuzz::differentialRunnerFor(module, row, fuzz::EngineSet::Explicit, seed);
-        auto const replay = differential::replayRunner(
-            module, row.lane, fuzz::EngineSet::Explicit, differential::interruptionFor(seed));
-        INFO("entropy " << index);
-        CHECK(replay.limits().maxSteps == fuzzer.limits().maxSteps);
-        CHECK(replay.limits().maxCallDepth == fuzzer.limits().maxCallDepth);
-        CHECK(replay.limits().maxMemoryBytes == fuzzer.limits().maxMemoryBytes);
-        if (fuzzer.limits().maxSteps != differential::FuzzLimits.maxSteps)
-            ++bounded;
+        INFO("lane " << unsigned { std::to_underlying(row.lane) });
+        auto bounded = 0;
+        for (auto const index: std::views::iota(uint32_t { 0 }, uint32_t { 200 }))
+        {
+            auto entropy = std::vector<std::byte> {};
+            for (auto const offset: std::views::iota(uint32_t { 0 }, uint32_t { 512 }))
+                entropy.push_back(static_cast<std::byte>(((index * 131U) + (offset * 7U)) & 0xFFU));
+            auto const input = fuzz::DifferentialInput { .seed = index, .moduleEntropy = entropy };
+            auto const module = fuzz::differentialModule(input, row);
+            auto const seed = differential::seedBytes(index);
+            auto const loaded = differential::loadForComparison(
+                std::array { differential::LinkedModule { .name = {}, .bytes = module } });
+            REQUIRE(loaded.has_value());
+            auto const fuzzer =
+                fuzz::differentialRunnerFor(*loaded, row, fuzz::DifferentialSelection {}, seed);
+            auto const replay = differential::replayRunner(
+                module, row.lane, fuzz::EngineSet::Explicit, differential::interruptionFor(seed));
+            INFO("entropy " << index);
+            CHECK(replay.limits().maxSteps == fuzzer.limits().maxSteps);
+            CHECK(replay.limits().maxCallDepth == fuzzer.limits().maxCallDepth);
+            CHECK(replay.limits().maxMemoryBytes == fuzzer.limits().maxMemoryBytes);
+            if (fuzzer.limits().maxSteps != differential::FuzzLimits.maxSteps)
+                ++bounded;
+        }
+        CHECK(bounded > 0);
     }
-    CHECK(bounded > 0);
 }

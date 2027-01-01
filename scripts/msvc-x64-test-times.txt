@@ -330,6 +330,8 @@
 7.02 contract-flags-selftest
 6.76 badges-selftest
 6.52 isoline_differential_fuzzer.replay
+# Estimated, not measured, on 2026-12-31: as isoline_differential_fuzzer.replay, whose inputs are as long.
+6.52 isoline_differential_linked_fuzzer.replay
 6.45 isoline_test.CodeDump
 6.41 object-bytes-deterministic
 6.37 isoline_hostile.eachWeightClassStaysWithinItsWeight.call_argument
@@ -800,5 +802,13 @@
 84.46 isoline_fuzz_test.ModuleGenerator.alwaysValidates
 77.52 isoline_fuzz_test.ModuleGenerator.compiledModeCompiles
 72.94 isoline_fuzz_test.ModuleGenerator.forcesCollections
+# Estimated, not measured, on 2026-12-31: from gcModulesValidate's, by what both took in a local msvc-debug run on x64.
+130.45 isoline_fuzz_test.ModuleGenerator.linkedPairsLink
+# Estimated, not measured, on 2026-12-31: from linkedPairsLink's, by what each took in a local msvc-debug run on x64.
+51.88 isoline_fuzz_test.Differential.linkedPairsAgree.0
+51.88 isoline_fuzz_test.Differential.linkedPairsAgree.1
+51.88 isoline_fuzz_test.Differential.linkedPairsAgree.2
+51.88 isoline_fuzz_test.Differential.linkedPairsAgree.3
+37.06 isoline_fuzz_test.Differential.linkedPairsCrossAsTheyRun
 # Estimated, not measured, on 2026-12-27: two of the 26 compiles of the runtime stub call's weight class.
 16.25 isoline_hostile.runtimeStubCallsStayWithinTheirWeightUnderWindowsAbi

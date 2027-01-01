@@ -1,9 +1,9 @@
 # Fuzz targets
 
-Six libFuzzer targets, two tools, the module generator the differential and compile targets are driven by,
+The libFuzzer targets, two tools, the module generator the differential, linked and compile targets are driven by,
 and the threads generator the threads target is.
 What each target does with one input lives in `FuzzTargets.hpp`, a library the unit tests share. Each entry point
-(`DifferentialFuzzer.cpp`, `CompileFuzzer.cpp`, `LoadFuzzer.cpp`, `TextFuzzer.cpp`, `DisassemblerFuzzer.cpp`,
+(`DifferentialFuzzer.cpp`, `DifferentialLinkedFuzzer.cpp`, `CompileFuzzer.cpp`, `LoadFuzzer.cpp`, `TextFuzzer.cpp`, `DisassemblerFuzzer.cpp`,
 `ThreadsFuzzer.cpp`)
 defines a `FuzzerEntry` of one call, and the two mains (`LibFuzzerMain.cpp` under libFuzzer, `FuzzReplayMain.cpp`
 elsewhere) own the command line, the signals and what a finding does. The tools' usage texts and command lines are
@@ -35,7 +35,8 @@ whose longest body has n instructions with at most `FuzzInstructionBudget` (2'00
 and a body runs straight through at most once between two (`fuzzLimitsFor()`). On top of that, an input's
 work is sized from libFuzzer's timeout and the build (`laneLimitsFor()` in `tests/differential/WorkBudget.hpp`):
 every participant's every call, in both observation modes, shares a quarter of the 10 s timeout, scaled by the
-build's `BuildCosts` row (ASan's 8), so a slow but legal input ends in `StepLimitExceeded` well inside the
+build's `BuildCosts` row (ASan's 8), where the participants include the references the runner adds at other relaxed
+SIMD choices (`addedReferenceChoices()` in `tests/differential/DifferentialRunner.hpp`), so a slow but legal input ends in `StepLimitExceeded` well inside the
 timeout, and a timeout is work no step charges. A step that would take the body past its budget is rolled back, and the
 open blocks are closed, so a body holds at most `maxFunctionInstructions()` instructions and a module at most
 `maxModuleBytes()` bytes.
@@ -70,6 +71,24 @@ canonical NaN when it is. Loads, reinterpretations, abs, neg, copysign, variable
 stay as they are, so an operation feeds another and a load feeds an operation (a compiler's memory-operand
 rows), as in code nobody canonicalized; a float operation is also written now and then as a statement
 `store(a, op(x, load(b)))` on memory 0, so that those rows and the operation-into-store shape are reached.
+
+## Linked pairs
+
+`generateLinkedPair()` builds two modules from one entropy: its first `LinkedPairSplitBytes` say how many of the bytes
+after them build the provider, and the rest build the consumer. The provider exports its functions, and its function
+table as `ProviderTableName`. The consumer imports some of those functions and that table from `ProviderModuleName`.
+An imported function is one like any other of the consumer's index space, so the same rows that call a function of its
+own also cross. The indirect calls get help, as a random slot rarely holds a function of the right type: the emitter
+aims three in four of a linked module's at a slot it knows (`aimedSlot()`), and half its functions open with a call.
+The imported types are among the consumer's own, so that a tail call's results often match. An active element segment
+writes the consumer's functions over some of the provider's table now and then, and the provider's `call_indirect`
+then calls back. `ModuleGenerator.linkedPairsLink` holds every import to an export of its kind and type,
+`ModuleGenerator.linkedPairsCrossByEveryCall` the code to the six call forms, and
+`Differential.linkedPairsCrossAsTheyRun` the runs. The GC mode generates no pairs, as its modules import nothing of
+the host.
+
+`DifferentialEntry.hpp` holds what the differential target and the linked one share; `DifferentialForm` says which of
+the two an input generates.
 
 ## Lanes
 

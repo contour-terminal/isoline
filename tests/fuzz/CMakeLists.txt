@@ -1,9 +1,9 @@
 # SPDX-License-Identifier: Apache-2.0
 
 # The fuzz targets (docs/fuzzing.md): the module generator, the seeds, what each target does with one input, and
-# the nine tools' command lines (FuzzTools.hpp), as a library the unit tests, the tools and the entry points share.
+# the tools' command lines (FuzzTools.hpp), as a library the unit tests, the tools and the entry points share.
 
-add_library(isoline_fuzz STATIC FuzzRowOptions.cpp FuzzTargets.cpp FuzzTools.cpp GarbageCollectionProgram.cpp ModuleGenerator.cpp PinnedInputs.cpp
+add_library(isoline_fuzz STATIC DifferentialEntry.cpp FuzzRowOptions.cpp FuzzTargets.cpp FuzzTools.cpp GarbageCollectionProgram.cpp ModuleGenerator.cpp PinnedInputs.cpp
             Seeds.cpp ThreadsGenerator.cpp ThreadsLanes.cpp)
 target_include_directories(isoline_fuzz PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
 target_link_libraries(isoline_fuzz PUBLIC isoline_differential isoline::text core::cli)
@@ -52,6 +52,11 @@ math(EXPR isolineFuzzTestTimeout "900 * ${ISOLINE_TEST_TIMEOUT_FACTOR}")
 # The last five took 363 s of the rest's in MSVC's debug build on x64 (2026-12-27: gcModulesValidate 102 s,
 # stressLaneEqualsPlain 101 s, alwaysValidates 57 s, compiledModeCompiles 52 s, forcesCollections 49 s), and Windows
 # ARM64 takes near three times as long: there the entry they ran in reached its 1800 s.
+# linkedPairsLink generates and loads both modules of its 5'000 pairs: 88 s in the same build alone, 145 s beside
+# another run (2026-12-31).
+# linkedPairsAgree runs 200 of them on every engine in both lanes: 226 s whole, so four parts, of 33 to 36 s each;
+# linkedPairsCrossAsTheyRun runs them once more on the reference alone, which counts their crossings: 25 s alone, 50 s
+# beside another run.
 set(isolineFuzzTestApartCases
     "ModuleGenerator.canonicalizedModulesKeepTheMemoryOperandRows|900|1"
     "ModuleGenerator.canonicalizeLeavesNoNaNPayloads|900|1"
@@ -64,7 +69,10 @@ set(isolineFuzzTestApartCases
     "Differential.stressLaneEqualsPlain|900|1"
     "ModuleGenerator.alwaysValidates|600|1"
     "ModuleGenerator.compiledModeCompiles|600|1"
-    "ModuleGenerator.forcesCollections|600|1")
+    "ModuleGenerator.forcesCollections|600|1"
+    "ModuleGenerator.linkedPairsLink|900|1"
+    "Differential.linkedPairsAgree|900|4"
+    "Differential.linkedPairsCrossAsTheyRun|900|1")
 set(isolineFuzzTestApart)
 foreach(row IN LISTS isolineFuzzTestApartCases)
     string(REPLACE "|" ";" fields "${row}")
@@ -201,7 +209,7 @@ if(ISOLINE_FUZZING)
     endforeach()
 endif()
 
-# The nine tools as a person runs them (FuzzToolProcess_test.cpp): -h, an unknown option, and SIGINT and SIGTERM,
+# The tools as a person runs them (FuzzToolProcess_test.cpp): -h, an unknown option, and SIGINT and SIGTERM,
 # which testing/StopProbe<platform>.cpp sends. One row per platform.
 if(WIN32)
     set(isolineStopProbeSource testing/StopProbeWindows.cpp)
