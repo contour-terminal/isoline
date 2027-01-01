@@ -67,7 +67,7 @@ std::shared_ptr<DatagramLane::Waiter> DatagramLane::enter()
         return nullptr;
     auto waiter = std::make_shared<Waiter>(*_loop);
     if (_waiters.empty())
-        std::ignore = waiter->turn.push(uint8_t { 1 });
+        waiter->turn.close();
     _waiters.push_back(waiter);
     return waiter;
 }
@@ -86,7 +86,7 @@ void DatagramLane::leave(Waiter const* waiter) noexcept
     auto const wasOldest = found == _waiters.begin();
     _waiters.erase(found);
     if (wasOldest && !_waiters.empty())
-        std::ignore = _waiters.front()->turn.push(uint8_t { 1 });
+        _waiters.front()->turn.close();
 }
 
 std::size_t DatagramLane::size() const

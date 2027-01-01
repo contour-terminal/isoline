@@ -120,6 +120,7 @@ class StoreFactory final: public IRequestStoreFactory
         auto context = co_await WasiContext::create(_services, Grants {}, limits, nullptr);
         if (!context)
             co_return std::unexpected { StoreRefusal { .reason = "no WASI context" } };
+        streamBytes = (*context)->streamBytes();
         auto store = std::make_unique<component::api::ComponentStore>(
             _harness->engine, _harness->allocator, component::api::ComponentConfig {}, std::move(*context));
         auto instance = store->instantiate(*_component, *_linker);
@@ -137,6 +138,7 @@ class StoreFactory final: public IRequestStoreFactory
     WasiLimits limits {};                                      ///< Of every store it makes.
     std::shared_ptr<IRequestLease> lease {};                   ///< Tied to every store it makes.
     std::shared_ptr<isoline::api::Interrupter> interrupter {}; ///< The last store's.
+    std::shared_ptr<HostByteBudget> streamBytes {};            ///< The last store's.
 
   private:
     component::api::testing::ApiHarness* _harness;

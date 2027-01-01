@@ -9,6 +9,8 @@
 #include <chrono>
 #include <cstdint>
 #include <deque>
+#include <functional>
+#include <list>
 #include <optional>
 #include <span>
 #include <string_view>
@@ -42,10 +44,12 @@ enum class ServeLimit : uint8_t
     MaxHandles,         ///< ComponentLimits::maxHandles: the handles of every instance together.
     MaxComponentInstances, ///< ComponentLimits::maxComponentInstances: the handle tables of the store.
     MaxInstanceBytes,      ///< StoreLimits::maxInstanceBytes: the records of the component's instances.
+    MaxStreamHostBytes,    ///< WasiLimits::maxStreamHostBytes: what the host holds of the guest's streams.
+    MaxOutputBacklog,      ///< WasiLimits::maxOutputBacklog: the output WASI 0.2.9's writes keep queued.
 };
 
 /// The last ServeLimit enumerator; it must name whichever enumerator is listed last above.
-inline constexpr auto LastServeLimit = ServeLimit::MaxInstanceBytes;
+inline constexpr auto LastServeLimit = ServeLimit::MaxOutputBacklog;
 
 /// One of serve's limits and its value.
 struct ServeLimitRow
@@ -56,19 +60,26 @@ struct ServeLimitRow
     /// Lowers the field to a value, in whichever of the limits has it.
     void (*lower)(component::ComponentLimits& component,
                   runtime::StoreLimits& store,
+                  wasi::WasiLimits& wasi,
                   uint64_t value) noexcept;
 };
 
-/// ServeLimitRow::lower of @p Field, a member of ComponentLimits or of StoreLimits.
+/// ServeLimitRow::lower of @p Field, a member of ComponentLimits, of StoreLimits or of WasiLimits.
 /// @param component The component limits.
 /// @param store The store limits.
+/// @param wasi The limits of the request's WASI context.
 /// @param value The most the field may be.
 template <auto Field>
-void lowerLimit(component::ComponentLimits& component, runtime::StoreLimits& store, uint64_t value) noexcept
+void lowerLimit(component::ComponentLimits& component,
+                runtime::StoreLimits& store,
+                wasi::WasiLimits& wasi,
+                uint64_t value) noexcept
 {
     auto& field = [&]() -> auto& {
         if constexpr (std::is_invocable_v<decltype(Field), component::ComponentLimits&>)
             return component.*Field;
+        else if constexpr (std::is_invocable_v<decltype(Field), wasi::WasiLimits&>)
+            return wasi.*Field;
         else
             return store.*Field;
     }();
@@ -131,18 +142,31 @@ inline constexpr auto ServeLimitRows = std::to_array<ServeLimitRow>({
       .name = "maxInstanceBytes",
       .value = uint64_t { 64 } << 20,
       .lower = lowerLimit<&runtime::StoreLimits::maxInstanceBytes> },
+    // Every request pays for it. 128 streams at once always fit, and 256 do where none has a chunk larger
+    // than its reserve; seven have a whole chunk of 64 KiB at the same time.
+    { .limit = ServeLimit::MaxStreamHostBytes,
+      .name = "maxStreamHostBytes",
+      .value = uint64_t { 1 } << 20,
+      .lower = lowerLimit<&wasi::WasiLimits::maxStreamHostBytes> },
+    { .limit = ServeLimit::MaxOutputBacklog,
+      .name = "maxOutputBacklog",
+      .value = uint64_t { 64 } << 10,
+      .lower = lowerLimit<&wasi::WasiLimits::maxOutputBacklog> },
 });
 
 static_assert(meta::firstMisplacedRow<LastServeLimit>(ServeLimitRows, &ServeLimitRow::limit)
                   == meta::NoMisplacedRow,
               "ServeLimitRows must hold one row per ServeLimit, at the index of its enumerator");
 
-/// Holds @p component and @p store to ServeLimitRows: each limit lowered to its row's value, never raised.
-/// Before the engine is chosen (engineConfigFrom()), whose native stack covers the store's limits in
+/// Holds @p component, @p store and @p wasi to ServeLimitRows: each limit lowered to its row's value, never
+/// raised. Before the engine is chosen (engineConfigFrom()), whose native stack covers the store's limits in
 /// Deterministic mode.
 /// @param component A request's component limits.
 /// @param store The limits every store of the engine has.
-void applyServeLimits(component::ComponentLimits& component, runtime::StoreLimits& store) noexcept;
+/// @param wasi The limits of a request's WASI context.
+void applyServeLimits(component::ComponentLimits& component,
+                      runtime::StoreLimits& store,
+                      wasi::WasiLimits& wasi) noexcept;
 
 /// Whether a component's code can allocate on the GC heap.
 enum class GcHeapUse : uint8_t
@@ -180,8 +204,10 @@ struct GuestUse
 /// its declared maximum, which the cap bounds); the whole stack of every fiber the limits allow, since a
 /// stack keeps the pages it ever touched; on an interpreter, whose frames are on the heap, the most its
 /// invocations hold (heapBytesBound()); its live component values, its handles and what those name; the GC
-/// heap and the exceptions, where the component can have any (@p use); what its instances take (@p use); and
-/// its fields, requests and responses at WasiLimits::maxHttpHostBytes.
+/// heap and the exceptions, where the component can have any (@p use); what its instances take (@p use), and
+/// what the lists that keep their records have empty (ComponentStore::listSlackBytesBound()); its
+/// fields, requests and responses at WasiLimits::maxHttpHostBytes; its streams at
+/// WasiLimits::maxStreamHostBytes; and what it queues on its standard streams (outputQueueBytesBound()).
 ///
 /// Not counted: what a grow of a memory or a table holds beside its new size, which is the old storage while
 /// it is copied, on the loop's one thread and so of one store at a time, and room the vector reserves ahead
@@ -209,6 +235,10 @@ struct AdmissionBounds
 
 class ServeAdmission;
 
+/// Reads how many bytes of an ended store something still holds: a chunk a stalled reader has not taken. They
+/// only get fewer. Called on the loop's thread; refers to nothing that may be gone.
+using LeftoverBytes = std::function<uint64_t()>;
+
 /// The slot of an admitted request, released when this goes: held until its store is gone.
 class AdmissionSlot
 {
@@ -216,9 +246,15 @@ class AdmissionSlot
     AdmissionSlot(AdmissionSlot const&) = delete;
     AdmissionSlot& operator=(AdmissionSlot const&) = delete;
     /// Takes @p other's slot over: that holds none any more.
-    AdmissionSlot(AdmissionSlot&& other) noexcept: _admission { std::exchange(other._admission, nullptr) } {}
+    AdmissionSlot(AdmissionSlot&& other) noexcept:
+        _admission { std::exchange(other._admission, nullptr) }, _leftovers { std::move(other._leftovers) }
+    {
+    }
     AdmissionSlot& operator=(AdmissionSlot&&) = delete;
     ~AdmissionSlot();
+
+    /// Has the admission count what @p leftover reads, from when the slot is released until it reads 0.
+    void leaves(LeftoverBytes leftover) { _leftovers.push_back(std::move(leftover)); }
 
   private:
     friend class ServeAdmission;
@@ -226,12 +262,16 @@ class AdmissionSlot
     /// Takes a slot of @p admission, which outlives this.
     explicit AdmissionSlot(ServeAdmission& admission) noexcept;
 
-    ServeAdmission* _admission; ///< Where it is released; null: moved from.
+    ServeAdmission* _admission;             ///< Where it is released; null: moved from.
+    std::list<LeftoverBytes> _leftovers {}; ///< A list, whose splice cannot fail.
 };
 
 /// Admits requests to a store: while fewer than the concurrency cap hold one and their worst case fits the
 /// memory budget; else into a FIFO queue up to its bound, each waiting at most maxWait; else refused. A
-/// request holds its slot (AdmissionSlot) until its store is destroyed. On the loop's thread.
+/// request holds its slot (AdmissionSlot) until its store is destroyed. What outlives the store
+/// (LeftoverBytes) holds no slot, since a reader that stands still would hold it for ever: it counts against
+/// the budget as the bytes it is, and live() does not tell of it, so nothing that waits for the stores waits
+/// for it. On the loop's thread.
 class ServeAdmission
 {
   public:
@@ -264,11 +304,12 @@ class ServeAdmission
   private:
     friend class AdmissionSlot;
 
-    /// Whether a request that is next may have a slot: one is free, and closeWithin()'s end has not come.
-    [[nodiscard]] bool hasRoom() const noexcept
-    {
-        return _live < _slots && (!_closesAt || _loop->clock().now() < *_closesAt);
-    }
+    /// Whether a request that is next may have a slot: one is free, one more store fits beside what the ended
+    /// ones left, and closeWithin()'s end has not come.
+    [[nodiscard]] bool hasRoom();
+
+    /// The bytes the ended stores left; forgets those that are gone.
+    [[nodiscard]] uint64_t leftoverBytes();
 
     core::net::EventLoop* _loop;
     AdmissionBounds _bounds;
@@ -278,6 +319,7 @@ class ServeAdmission
     uint32_t _live = 0;
     uint64_t _lastTicket = 0;
     std::deque<uint64_t> _queue;
+    std::list<LeftoverBytes> _leftovers; ///< Of the stores that ended.
 };
 
 } // namespace isoline::cli

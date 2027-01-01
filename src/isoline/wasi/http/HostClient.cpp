@@ -99,19 +99,21 @@ namespace
     };
 
     /// The source @p body is sent from (D6): a guest's fed through a channel (feedChannel()), an incoming one
-    /// read from its reader; none for a body already consumed.
+    /// read from its reader; none for a body already consumed. Where @p budget (WasiContext::streamBytes())
+    /// has no room for it, the source fails, and the send with it (`internal-error`).
     [[nodiscard]] std::expected<SentBody, api::ComponentCallError> sentBodyOf(
         WasiHost const& host,
         MessageEnvironment const& environment,
         MessageBody body,
-        std::optional<uint64_t> knownLength)
+        std::optional<uint64_t> knownLength,
+        std::shared_ptr<HostByteBudget> const& budget)
     {
         auto const maxChunk = std::max<std::size_t>(host.limits().maxReadChunk, 1);
         if (auto* const guest = std::get_if<GuestBody>(&body))
         {
             auto channel = std::make_shared<GuestBodyChannel>(host.services().loop);
-            if (auto fed =
-                    feedChannel(host.services().loop, *guest, channel, environment.fieldsType, maxChunk);
+            if (auto fed = feedChannel(
+                    host.services().loop, *guest, channel, environment.fieldsType, maxChunk, budget);
                 !fed)
                 return std::unexpected { std::move(fed.error()) }; // uncovered(store-refused-end)
             return SentBody { .source = std::make_unique<GuestBodySource>(
@@ -119,7 +121,8 @@ namespace
                               .result = guest->result.take() };
         }
         if (auto* const incoming = std::get_if<IncomingBody>(&body))
-            return SentBody { .source = std::make_unique<IncomingBodySource>(incoming->reader, maxChunk),
+            return SentBody { .source = std::make_unique<IncomingBodySource>(
+                                  incoming->reader, maxChunk, reservePump(budget, BodyHeldBytes)),
                               .result = incoming->result };
         return SentBody {};
     }
@@ -184,7 +187,11 @@ core::async::Task<typed::HostResult<SendAnswer>> HostClient::send(typed::HostCal
             .firstByte = deadlineOf(options->firstByte, _timeouts.firstByte),
             .betweenBytes = deadlineOf(options->betweenBytes, _timeouts.betweenBytes),
         };
-    auto body = sentBodyOf(*_host, _environment, message.takeBody(), declaredLength(*message.headers()));
+    auto body = sentBodyOf(*_host,
+                           _environment,
+                           message.takeBody(),
+                           declaredLength(*message.headers()),
+                           call.state<WasiContext>().streamBytes());
     if (!body)
         // uncovered-begin(store-refused-end)
         co_return std::unexpected { hostFailure(WasiHostFailure::HostEndRefused) };

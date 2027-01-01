@@ -1520,7 +1520,9 @@ if(NOT ISOLINE_SANITIZE STREQUAL "thread")
     # tool, which the other memory tests must not.
     add_executable(isoline_wasi_memory_test
                    memory/AllocationCounter.cpp memory/WasiMemory_test.cpp memory/WasiNetworkMemory_test.cpp
-                   memory/WasiHttpMemory_test.cpp memory/WitMemory_test.cpp memory/ServeMemory_test.cpp)
+                   memory/WasiHttpMemory_test.cpp memory/WasiStreamMemory_test.cpp
+                   memory/WasiPumpMemory_test.cpp memory/WitMemory_test.cpp
+                   memory/ServeMemory_test.cpp)
     target_link_libraries(isoline_wasi_memory_test PRIVATE isoline::cli isoline::wasi isoline::wasi_http isoline::wit
                           isoline_file_testing isoline::component_text isoline::text core::net core::testing
                           core::testing_dialogs Catch2::Catch2WithMain)

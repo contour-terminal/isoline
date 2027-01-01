@@ -18,6 +18,12 @@ namespace
         return hostFailure(WasiHostFailure::HostEndRefused);
     }
 
+    /// What a standard stream's pump counts against: `io` is the one error wasi:cli has for it.
+    [[nodiscard]] PumpBudget<ErrorCode> budgetOf(WasiContext const& context)
+    {
+        return PumpBudget<ErrorCode> { .bytes = context.streamBytes(), .refused = ErrorCode::Io };
+    }
+
     /// The pump of the stream the guest passed (@p data) into the context's @p output.
     [[nodiscard]] typed::HostResult<CliFuture> pumpOutput(
         typed::HostCall& call,
@@ -28,9 +34,10 @@ namespace
     {
         try
         {
-            auto sink = std::make_shared<OutputStreamSink>((call.state<WasiContext>().*output)());
-            auto future =
-                pumpFromGuest<ErrorCode>(call.context().store(), loop, data, std::move(sink), maxChunk);
+            auto const& context = call.state<WasiContext>();
+            auto sink = std::make_shared<OutputStreamSink>((context.*output)());
+            auto future = pumpFromGuest<ErrorCode>(
+                call.context().store(), loop, data, std::move(sink), maxChunk, budgetOf(context));
             if (!future)
                 return std::unexpected { endRefused() };
             return std::move(*future);
@@ -76,11 +83,12 @@ void StandardInputSource::unread(std::vector<std::byte> bytes) noexcept
     }
 }
 
-core::async::Task<std::expected<std::size_t, ErrorCode>> OutputStreamSink::write(std::vector<std::byte> bytes)
+core::async::Task<std::expected<std::size_t, ErrorCode>> OutputStreamSink::write(HeldBytes chunk)
 {
+    // The chunk's charge stays in this frame, which waits until the bytes are written.
     auto const output = _output;
-    auto const size = bytes.size();
-    auto written = co_await output->written(output->enqueue(std::move(bytes)));
+    auto const size = chunk.bytes.size();
+    auto written = co_await output->written(output->enqueue(std::move(chunk.bytes)));
     if (!written)
         co_return std::unexpected { cliErrorOf(written.error()) };
     co_return size;
@@ -160,7 +168,8 @@ typed::HostResult<std::tuple<component::api::HostStream<uint8_t>, CliFuture>> Ho
             claim ? pumpToGuest<ErrorCode>(store,
                                            *_loop,
                                            std::make_shared<StandardInputSource>(std::move(*claim), *_input),
-                                           _maxChunk)
+                                           _maxChunk,
+                                           budgetOf(call.state<WasiContext>()))
                   : failedToGuest<ErrorCode>(store, *_loop, ErrorCode::Io);
         if (!streams)
             return std::unexpected { endRefused() };

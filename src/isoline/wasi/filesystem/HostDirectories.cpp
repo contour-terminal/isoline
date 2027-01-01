@@ -2,17 +2,20 @@
 // wasi:filesystem's read-directory (P14a Task 15, D7): a stream of directory entries the guest reads, over a
 // coroutine on the event loop that opens the directory's stream on the guest's first ask and reads at most
 // maxDirectoryEntriesPerRead entries per ask. It holds shares of the descriptor and of the directory stream,
-// so the guest may drop the descriptor while it lists.
+// so the guest may drop the descriptor while it lists. What it holds counts as a pump's does (Pump.hpp): an
+// ask reads fewer entries where the store's budget has no room for them, and at least one.
 #include <algorithm>
-#include <deque>
-#include <iterator>
 #include <mutex>
 #include <new>
 #include <optional>
+#include <tuple>
 #include <utility>
 #include <vector>
 
 #include <isoline/wasi/HostFailures.hpp>
+#include <isoline/wasi/Pump.hpp>
+#include <isoline/wasi/SlotQueue.hpp>
+#include <isoline/wasi/WasiContext.hpp>
 #include <isoline/wasi/filesystem/HostDescriptor.hpp>
 
 namespace isoline::wasi::filesystem
@@ -26,19 +29,18 @@ namespace
     struct DirectoryState
     {
         /// @param loop The loop the coroutine runs on, the demand queue's executor.
-        explicit DirectoryState(core::net::EventLoop& loop):
-            demand { loop, core::async::AsyncQueueOptions { .capacity = 1 } }
-        {
-        }
+        explicit DirectoryState(core::net::EventLoop& loop): demand { loop } {}
 
         std::mutex mutex;                                 ///< Guards everything below but the queue.
-        std::deque<types::DirectoryEntry> ready;          ///< Read, not yet taken by the guest.
+        std::vector<types::DirectoryEntry> ready;         ///< Read; the guest took the first `taken`.
+        std::size_t taken = 0;                            ///< Below ready's size, or 0.
+        HostBytesCharge charge;                           ///< What `ready` counts for, until it is empty.
         pump::PumpPhase phase = pump::PumpPhase::Running; ///< Where the listing is.
         std::optional<ErrorCode> error;                   ///< Why it failed.
         std::optional<component::api::Waker> streamWaker; ///< The guest's read waiting for entries.
         std::optional<component::api::Waker> futureWaker; ///< The guest's read of the future.
         pump::SourceRead read = pump::SourceRead::Idle;   ///< Whether a batch is wanted or read.
-        core::async::AsyncQueue<uint8_t> demand;          ///< A batch is wanted; closed when abandoned.
+        SlotQueue<uint8_t> demand;                        ///< A batch is wanted; closed when abandoned.
     };
 
     /// The guest's directory stream.
@@ -60,6 +62,7 @@ namespace
             auto const lock = std::scoped_lock { _state->mutex };
             if (_state->phase == pump::PumpPhase::Running)
                 _state->phase = pump::PumpPhase::Abandoned;
+            letGo();
             _state->streamWaker.reset();
             _state->demand.close();
             if (auto const& waker = _state->futureWaker)
@@ -83,18 +86,15 @@ namespace
                 if (destination.remaining() == 0)
                     return component::api::Progress::Completed;
                 // At most maxDirectoryEntriesPerRead per write, whatever the guest posted.
+                auto const left =
+                    std::span<types::DirectoryEntry const> { _state->ready }.subspan(_state->taken);
                 auto const count =
-                    std::min<std::size_t>({ _state->ready.size(), destination.remaining(), _maxPerWrite });
+                    std::min<std::size_t>({ left.size(), destination.remaining(), _maxPerWrite });
                 try
                 {
-                    auto const batch = std::vector<types::DirectoryEntry>(
-                        _state->ready.begin(),
-                        std::next(_state->ready.begin(), static_cast<std::ptrdiff_t>(count)));
-                    auto const written =
-                        destination.write(std::span<types::DirectoryEntry const> { batch }).value_or(0);
-                    _state->ready.erase(
-                        _state->ready.begin(),
-                        std::next(_state->ready.begin(), static_cast<std::ptrdiff_t>(written)));
+                    _state->taken += destination.write(left.first(count)).value_or(0);
+                    if (_state->taken == _state->ready.size())
+                        letGo();
                 }
                 catch (std::bad_alloc const&)
                 {
@@ -108,12 +108,20 @@ namespace
             if (_state->read == pump::SourceRead::Idle)
             {
                 _state->read = pump::SourceRead::Wanted;
-                std::ignore = _state->demand.push(uint8_t { 1 });
+                _state->demand.push(uint8_t { 1 });
             }
             return component::api::Progress::Pending;
         }
 
       private:
+        /// Frees the entries read and what they count for. Under the lock.
+        void letGo() noexcept
+        {
+            std::ignore = std::exchange(_state->ready, {});
+            _state->taken = 0;
+            _state->charge.clear();
+        }
+
         std::shared_ptr<DirectoryState> _state;
         uint32_t _maxPerWrite;
     };
@@ -132,11 +140,19 @@ namespace
             waker->wake();
     }
 
+    /// What @p entry counts for: itself twice, as the list of a batch doubles, and its name.
+    [[nodiscard]] std::size_t heldBytesOf(types::DirectoryEntry const& entry) noexcept
+    {
+        return (2 * sizeof(types::DirectoryEntry)) + entry.name.capacity();
+    }
+
     /// The coroutine of a listing: opens @p descriptor's directory stream on the first ask, then reads at
     /// most
-    /// @p maxPerAsk entries per ask until the end, an error, or the guest drops the stream.
+    /// @p maxPerAsk entries per ask until the end, an error, or the guest drops the stream. An entry the
+    /// budget has no room for is held on @p reserve, and ends its ask.
     [[nodiscard]] core::async::Task<void> runListing(std::shared_ptr<DirectoryState> state,
                                                      std::shared_ptr<core::fs::IDescriptor> descriptor,
+                                                     PumpReserve reserve,
                                                      uint32_t maxPerAsk)
     {
         auto entries = std::shared_ptr<core::fs::IDirectoryStream> {};
@@ -158,7 +174,9 @@ namespace
             }
             auto batch = std::vector<types::DirectoryEntry> {};
             auto end = std::optional<std::pair<pump::PumpPhase, std::optional<ErrorCode>>> {};
-            while (batch.size() < maxPerAsk && !end)
+            auto charge = HostBytesCharge { reserve->budget() };
+            auto room = BudgetAnswer::Taken;
+            while (batch.size() < maxPerAsk && !end && room == BudgetAnswer::Taken)
             {
                 auto next = co_await entries->next();
                 if (!next)
@@ -166,14 +184,19 @@ namespace
                 else if (!next->has_value())
                     end.emplace(pump::PumpPhase::Ended, std::nullopt);
                 else
+                {
                     batch.push_back(types::DirectoryEntry { .type = descriptorTypeOf((*next)->type),
                                                             .name = std::move((*next)->name) });
+                    room = charge.resize(charge.bytes() + heldBytesOf(batch.back()));
+                }
             }
             auto const lock = std::scoped_lock { state->mutex };
             state->read = pump::SourceRead::Idle;
             if (state->phase == pump::PumpPhase::Abandoned)
                 co_return;
-            std::ranges::move(batch, std::back_inserter(state->ready));
+            // The guest took all of the last batch before it asked for this one.
+            state->ready = std::move(batch);
+            state->charge = std::move(charge);
             if (end)
             {
                 endListing(*state, end->first, std::move(end->second));
@@ -192,6 +215,12 @@ typed::HostResult<std::tuple<component::api::HostStream<types::DirectoryEntry>, 
     {
         auto& store = call.context().store();
         auto state = std::make_shared<DirectoryState>(*_environment.loop);
+        auto reserve = reservePump(call.state<WasiContext>().streamBytes());
+        if (reserve == nullptr)
+        {
+            state->phase = pump::PumpPhase::Failed;
+            state->error = fsErrorOf(core::fs::FsErrorCode::InsufficientMemory);
+        }
         auto stream = component::api::HostStream<types::DirectoryEntry>::create(
             store,
             std::make_shared<DirectoryProducer>(state, _environment.limits.maxDirectoryEntriesPerRead));
@@ -201,9 +230,12 @@ typed::HostResult<std::tuple<component::api::HostStream<types::DirectoryEntry>, 
             store, std::make_shared<pump::PumpFutureProducer<ErrorCode, DirectoryState>>(state));
         if (!future)
             return std::unexpected { hostFailure(WasiHostFailure::HostEndRefused) };
-        pump::spawnOn(
-            *_environment.loop,
-            runListing(std::move(state), _descriptor, _environment.limits.maxDirectoryEntriesPerRead));
+        if (reserve != nullptr)
+            pump::spawnOn(*_environment.loop,
+                          runListing(std::move(state),
+                                     _descriptor,
+                                     std::move(reserve),
+                                     _environment.limits.maxDirectoryEntriesPerRead));
         return std::tuple { std::move(*stream), std::move(*future) };
     }
     catch (std::bad_alloc const&)

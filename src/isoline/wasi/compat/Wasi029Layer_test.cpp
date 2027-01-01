@@ -492,6 +492,24 @@ TEST_CASE("Wasi029Layer.blockOnAFullOutputWaitsForRoom")
     CHECK(layer.fixture.standardOutput().text() == "ab");
 }
 
+TEST_CASE("Wasi029Layer.aBlockingWriteQueuesNothingWithoutRoom")
+{
+    // However many of a guest's threads write at once, each waits until the writer made room before it
+    // queues its bytes.
+    auto layer = Layer {};
+    auto streams = OwnStreams { layer };
+    auto made = layer.call();
+    auto const output = streams.standardOutput(2);
+    auto out = streams.output(output);
+    std::ignore = succeeded(valueOf(out->write(made, listOf("ab"))));
+    auto written = out->blockingWriteAndFlush(layer.call(), listOf("cdef"));
+    written.handle().resume();
+    CHECK_FALSE(written.done());
+    CHECK(output->pending() == 2);
+    std::ignore = succeeded(finished(layer, written));
+    CHECK(layer.fixture.standardOutput().text() == "abcdef");
+}
+
 TEST_CASE("Wasi029Layer.blockingSpliceWaitsForRoomAndTakesThePermit")
 {
     // blocking-splice blocks until the output-stream is ready for writing, then reads no more than it

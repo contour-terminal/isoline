@@ -232,7 +232,10 @@ how much that is and how many requests fit. It is the sum of:
 | Live component values: the strings, lists, streams and futures the host holds for the guest | 16 MiB (`maxLiveValueBytes`) |
 | Handles, and what the host keeps for each | 16,384 handles (`maxHandles`) in at most 1,000 component instances (`maxComponentInstances`): 8 MiB |
 | wasi:http fields, requests and responses, those a client or a server sent among them | 4 MiB (`maxHttpHostBytes`) |
+| What the host holds of the guest's streams: the chunks it took from the guest or read for it, and what moves them | 1 MiB (`maxStreamHostBytes`): 128 streams at once in any case, or 64 HTTP bodies, seven of them with a whole chunk of 64 KiB, the others with smaller ones |
+| Output that WASI 0.2.9's interfaces queue on standard output and error | 64 KiB each (`maxOutputBacklog`): 0.3 MiB with what the queue takes |
 | The component's own instances: their functions, globals, types, exports and element segments, and what the component model keeps of them | what they take, at most 64 MiB (`maxInstanceBytes`) |
+| The room the store's lists of all these have to grow | 0.2 MiB, whatever the component |
 | The GC heap, for a component with a core module that has a struct or an array type | 64 MiB (`maxGcHeapBytes`), of which a guest can use half: a collection copies what lives |
 | Exceptions, for a component with a core module that has a tag | 65,536 exceptions with as many values together (`maxExceptionValues`): 10.7 MiB |
 
@@ -244,29 +247,36 @@ component, but a component may instantiate one core module many times, and then 
 instances would take more than 64 MiB is refused (exit 126), and one that takes a request past `--memory-budget` is
 refused as any budget below one request is (exit 125), both before the serve listens.
 
+A chunk may outlive its request, when a peer or the reader of the serve's standard output stands still. It holds no
+place among the requests then, and the serve does not wait for it when it stops, but it counts against the budget by its
+own size until it is gone.
+
 In a release build on x86-64 that is, with the default budget of 4 GiB:
 
 | Engine and mode | A plain service | One with GC | One with exceptions |
 | --- | --- | --- | --- |
-| `compiled` | 139 MiB, 29 at once | 203 MiB, 20 | 149 MiB, 27 |
-| `compiled`, `--mode deterministic` | 391 MiB, 10 | 455 MiB, 9 | 401 MiB, 10 |
-| `interpreter`, either mode | 208 MiB, 19 | 272 MiB, 15 | 218 MiB, 18 |
-| `reference` | 195 MiB, 20 | 259 MiB, 15 | 205 MiB, 19 |
+| `compiled` | 141 MiB, 29 at once | 205 MiB, 20 | 151 MiB, 27 |
+| `compiled`, `--mode deterministic` | 392 MiB, 10 | 456 MiB, 8 | 402 MiB, 10 |
+| `interpreter`, either mode | 210 MiB, 19 | 274 MiB, 14 | 220 MiB, 18 |
+| `reference` | 197 MiB, 20 | 261 MiB, 15 | 207 MiB, 19 |
 
 Not in the count is what a memory or a table takes while it grows: the old storage beside the new until it is copied,
 up to 64 MiB, for one request at a time, and address space reserved ahead of use, up to as much again. Nor are the
 shadow stacks of the fibers where the system enforces them (Intel CET), as much address space as their stacks. With
 `--allow-connect`, the connections of the client are not in it either: at most 256 for all requests together, each
-with a read buffer of 64 KiB and the head it sends, up to 64 KiB more. Left out too are the objects of the store itself
-and of its WASI context, and one for each function the component imports: small, and nothing a guest can add to. The
-component itself, its code and its data, is held once for the whole serve.
+with a read buffer of 64 KiB, the head it sends, up to 64 KiB more, and the trailers of its body, as much again. With
+`--allow-bind`, a UDP socket that has received keeps a buffer of 64 KiB, and a request may have 1,024 sockets
+(`maxSockets`): up to 64 MiB. Left out too are the trailers of the response while they are sent, up to 64 KiB, the
+objects of the store itself and of its WASI context, and one for each function the component imports: small, and nothing
+a guest can add to. The component itself, its code and its data, is held once for the whole serve.
 
 Two more parts are not in the count, and have a bound of their own:
 
 - **What is behind a guest's handles**: the host's object for a field list, a descriptor or a socket, and the frame and
   the timer of an asynchronous host call in progress. There is at most one for each of the request's 16,384 handles
-  (`maxHandles`); by estimate, not by measurement, that is some tens of MiB at most. The handles' row counts the handles
-  themselves, and the bytes of wasi:http's objects have their own row.
+  (`maxHandles`); by estimate, not by measurement, that is some tens of MiB at most, without the buffers of UDP
+  sockets above. The handles' row counts the handles themselves, and the bytes of wasi:http's objects have their own
+  row.
 - **The server's side**: each connection has a read buffer of 64 KiB and the head of its request, up to 64 KiB, also
   while the request waits in the queue. With the 1,024 connections of `--max-connections` that is 128 MiB at most, for
   the whole serve; a lower `--max-connections` lowers it.

@@ -65,6 +65,7 @@ target_sources(isoline_wasi
             HostFailures.hpp
             LoopTurn.hpp
             Pump.hpp
+            SlotQueue.hpp
             cli/ErrorMapping.hpp
             cli/HostCli.hpp
             clocks/HostClocks.hpp

@@ -1621,8 +1621,8 @@ exclude src/isoline/compiler/x86_64/Trampoline.cpp vector-result-in-xmm0 the hos
 exclude src/isoline/wasi/CommandRun.cpp exit-then-returned a `run` that returned with no result after it asked to exit: wasi:cli/exit ends the call (RunComponent.noResult), so a guest that asked to exit does not return
 exclude src/isoline/wasi/CommandRun.cpp resolved-unreturned the call resolved without a failure and did not return: driveCall() stops only when the call left Running, and it is cancelled only by its caller, which `run` never does; a lock-down or a lost store is a failure of the tick, which failedCommandOutcome() reports
 exclude src/isoline/wasi/NativeWasiServices.cpp no-native-file-system core::fs::makeNativeDescriptorFileSystem() refused: on Windows when the process token cannot be read, elsewhere only for a maxReadChunk of 0, which the defaults are not (as main.cpp's no-native-file-system)
-exclude src/isoline/wasi/Pump.hpp cancel-after-chunk a guest cancelling its write to a pump with no chunk in flight: the test guests cancel no write
-exclude src/isoline/wasi/Pump.hpp chunk-in-flight-reread the store asking a guest-to-host pump for more while the sink still writes the last chunk: the store asks again only once a write was heard, and no test's sink is slower than that
+exclude src/isoline/wasi/Pump.hpp cancel-after-chunk a guest cancelling its write to a pump with no chunk in flight: the test guests cancel a write only in the turn they began it, its chunk in flight
+exclude src/isoline/wasi/Pump.hpp chunk-in-flight-reread the store asking a guest-to-host pump for more, not cancelling, while the sink still writes the last chunk: the store asks again only once a write was heard, and every wake of a write comes after the sink wrote it
 exclude src/isoline/wasi/Pump.hpp demand-after-drop a demand the coroutine pops after the guest dropped the stream: the drop closes the queue, so only a demand pushed in the same turn as the drop reaches it, which no test can order
 exclude src/isoline/wasi/Pump.hpp future-read-cancelled a guest cancelling its read of a pump's future: the test guests await their futures to the end
 exclude src/isoline/wasi/Pump.hpp future-waiting-at-drop a guest waiting on a pump's future when it drops the pump's stream: the test guests read a stream to its end or drop it before they wait on its future
@@ -1649,10 +1649,8 @@ exclude src/isoline/wasi/http/HostClient.cpp store-refused-own the store refused
 exclude src/isoline/wasi/http/HostService.cpp body-after-failure a response body chunk that arrives in the very turn the request's run fails: the failure ends the wait for the next one, so only both at once reach it, which no test arranges
 exclude src/isoline/wasi/http/HostService.cpp handler-checked-at-load the handle export missing, mistyped or not answering one result: serve and the service world load only a component that exports wasi:http/handler, whose binder checks the export's type
 exclude src/isoline/wasi/http/HostService.cpp own-argument-held release() of an own the guest passed to this call: the binding lifted it into the store as the call's argument, of this very type, so the store holds it and release() takes it
-exclude src/isoline/wasi/http/HostService.cpp response-unmade outgoingOf() refused the handler's response: it refuses only for a response own the store does not hold (the call returned it, so it does) or an end the store refused past its handle cap
 exclude src/isoline/wasi/http/HostService.cpp service-response-consumed consume-body takes the response's own with its body, so a response the guest consumed is no longer one it can hand back
 exclude src/isoline/wasi/http/HostService.cpp service-result-unread the binder's type check admits only a handler whose result is this type, so its result always reads
-exclude src/isoline/wasi/http/HostService.cpp store-refused-end the store refused a stream or future end the host creates, adopts or pipes: it refuses one only past its handle cap or once it is gone, and this end is the call's own, in a live store far within its caps
 exclude src/isoline/wasi/http/HostService.cpp store-refused-own the store refused to adopt the host's object as an own: only past its handle cap (ComponentLimits::maxHandles), which no test's store reaches
 exclude src/isoline/wasi/http/WasiHttp.cpp message-charge-refused request.new or response.new refused by the store's host-byte budget after the headers it moves in were charged: only a guest whose maxHttpHostBytes falls between the two reaches it; Fields.hostBudgetRefuses and Messages.requestLineHeldToTheBudget cover the budget's refusals
 exclude src/isoline/wasi/http/WasiHttp.cpp own-argument-held release() of an own the guest passed to this call: the binding lifted it into the store as the call's argument, of this very type, so the store holds it and release() takes it
@@ -1812,7 +1810,7 @@ src/isoline/cli/RequestWatchdog.cpp                       100.00 91.66
 src/isoline/cli/RunFailures.cpp                           99.10 91.66
 src/isoline/cli/RunVerb.cpp                               97.91 97.00
 src/isoline/cli/ServeBounds.cpp                           100.00 89.28
-src/isoline/cli/ServeBounds.hpp                           100.00 83.33
+src/isoline/cli/ServeBounds.hpp                           100.00 -
 src/isoline/cli/ServeLifecycle.cpp                        89.39 78.70
 src/isoline/cli/ServeLifecycle.hpp                        100.00 -
 src/isoline/cli/ServeVerb.cpp                             95.89 86.20
@@ -2664,6 +2662,7 @@ src/isoline/wasi/HostFailures.hpp                         100.00 -
 src/isoline/wasi/LoopTurn.cpp                             100.00 -
 src/isoline/wasi/NativeWasiServices.cpp                   96.29 50.00
 src/isoline/wasi/Pump.hpp                                 91.87 79.80
+src/isoline/wasi/SlotQueue.hpp                            100.00 100.00
 src/isoline/wasi/StandardStreams.cpp                      80.70 76.19
 src/isoline/wasi/StandardStreams.hpp                      87.50 25.00
 src/isoline/wasi/StoreThread.cpp                          100.00 66.66

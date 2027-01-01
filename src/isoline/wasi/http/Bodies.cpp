@@ -114,10 +114,9 @@ namespace
         {
         }
 
-        [[nodiscard]] core::async::Task<std::expected<std::size_t, ErrorCode>> write(
-            std::vector<std::byte> bytes) override
+        [[nodiscard]] core::async::Task<std::expected<std::size_t, ErrorCode>> write(HeldBytes chunk) override
         {
-            co_return co_await _channel->write(std::move(bytes));
+            co_return co_await _channel->write(std::move(chunk));
         }
 
         [[nodiscard]] core::async::Task<std::expected<void, ErrorCode>> finish() override
@@ -333,16 +332,14 @@ std::expected<component::api::HostFuture<BodyResult>, component::api::ComponentC
 // ----- the channel -----
 
 GuestBodyChannel::GuestBodyChannel(core::net::EventLoop& loop):
-    _chunks { loop, core::async::AsyncQueueOptions { .capacity = 1 } },
-    _taken { loop, core::async::AsyncQueueOptions { .capacity = 1 } },
-    _trailers { loop, core::async::AsyncQueueOptions { .capacity = 1 } }
+    _chunks { loop }, _taken { loop }, _trailers { loop }
 {
 }
 
-core::async::Task<std::expected<std::size_t, ErrorCode>> GuestBodyChannel::write(std::vector<std::byte> bytes)
+core::async::Task<std::expected<std::size_t, ErrorCode>> GuestBodyChannel::write(HeldBytes chunk)
 {
-    auto const size = bytes.size();
-    std::ignore = _chunks.push(std::move(bytes));
+    auto const size = chunk.bytes.size();
+    _chunks.push(std::move(chunk));
     if (!co_await _taken.pop())
         co_return std::unexpected { internalError("the body's connection went away") };
     co_return size;
@@ -350,19 +347,19 @@ core::async::Task<std::expected<std::size_t, ErrorCode>> GuestBodyChannel::write
 
 void GuestBodyChannel::finish()
 {
-    std::ignore = _chunks.push(std::vector<std::byte> {});
+    _chunks.push(HeldBytes {});
 }
 
 void GuestBodyChannel::resolveTrailers(Trailers trailers)
 {
-    std::ignore = _trailers.push(std::move(trailers));
+    _trailers.push(std::move(trailers));
 }
 
-core::async::Task<std::optional<std::vector<std::byte>>> GuestBodyChannel::next()
+core::async::Task<std::optional<HeldBytes>> GuestBodyChannel::next()
 {
     auto chunk = co_await _chunks.pop();
-    if (chunk && !chunk->empty())
-        std::ignore = _taken.push(uint8_t { 1 });
+    if (chunk && !chunk->bytes.empty())
+        _taken.push(uint8_t { 1 });
     co_return chunk;
 }
 
@@ -408,19 +405,23 @@ core::http::HttpError GuestBodySource::sizeError(uint64_t size) const
 
 core::async::Task<core::http::HttpResult<core::http::BodyChunk>> GuestBodySource::next()
 {
+    // The connection asks for the next chunk once the last one is written.
+    _charged = {};
     auto chunk = co_await _channel->next();
     if (!chunk)
         co_return std::unexpected { httpErrorOf(internalError("the guest's body went away")) };
-    if (chunk->empty())
+    if (chunk->bytes.empty())
     {
         if (_knownLength && *_knownLength != _sent)
             co_return std::unexpected { sizeError(_sent) };
         co_return core::http::BodyChunk { .bytes = {}, .end = core::http::BodyEnd::Reached };
     }
-    _sent += chunk->size();
+    _sent += chunk->bytes.size();
     if (_knownLength && _sent > *_knownLength)
         co_return std::unexpected { sizeError(_sent) };
-    co_return core::http::BodyChunk { .bytes = std::move(*chunk), .end = core::http::BodyEnd::More };
+    auto bytes = std::exchange(chunk->bytes, {});
+    _charged = std::move(*chunk);
+    co_return core::http::BodyChunk { .bytes = std::move(bytes), .end = core::http::BodyEnd::More };
 }
 
 core::async::Task<core::http::HttpResult<core::http::Fields>> GuestBodySource::trailers()
@@ -435,33 +436,54 @@ core::async::Task<core::http::HttpResult<core::http::Fields>> GuestBodySource::t
     co_return headFieldsOf(***trailers);
 }
 
-std::expected<void, component::api::ComponentCallError> feedChannel(
+core::async::Task<core::http::HttpResult<core::http::BodyChunk>> IncomingBodySource::next()
+{
+    _charged = {};
+    if (_reserve == nullptr)
+        co_return std::unexpected { httpErrorOf(internalError("the store's streams hold too many bytes")) };
+    auto room = roomForChunk(_reserve, _maxChunk);
+    auto chunk = co_await _reader->read(room.bytes);
+    if (!chunk)
+        co_return std::unexpected { std::move(chunk.error()) };
+    _charged = heldIn(std::move(room), std::move(chunk->bytes));
+    chunk->bytes = std::exchange(_charged.bytes, {});
+    co_return std::move(*chunk);
+}
+
+std::expected<BodyFeed, component::api::ComponentCallError> feedChannel(
     core::net::EventLoop& loop,
     GuestBody& body,
     std::shared_ptr<GuestBodyChannel> channel,
     component::api::HostResourceType const& fieldsType,
-    std::size_t maxChunk)
+    std::size_t maxChunk,
+    std::shared_ptr<HostByteBudget> budget)
 {
+    auto reserve = body.contents ? reservePump(std::move(budget), BodyHeldBytes) : nullptr;
+    if (body.contents && reserve == nullptr)
+    {
+        channel->close();
+        return BodyFeed::Refused;
+    }
     if (auto piped = api::HostFuture<TrailersResult>::pipe(
             body.trailers, std::make_shared<TrailersConsumer>(channel, fieldsType));
         !piped)
-        return piped; // uncovered(store-refused-end)
+        return std::unexpected { std::move(piped.error()) }; // uncovered(store-refused-end)
     if (!body.contents)
     {
         channel->finish();
-        return {};
+        return BodyFeed::Started;
     }
     auto state = std::make_shared<wasi::detail::FromGuestState<ErrorCode>>(loop);
     if (auto piped =
             api::HostStream<uint8_t>::pipe(*body.contents,
                                            std::make_shared<wasi::detail::FromGuestConsumer<ErrorCode>>(
-                                               state, std::max<std::size_t>(maxChunk, 1)));
+                                               state, reserve, std::max<std::size_t>(maxChunk, 1)));
         !piped)
-        return piped; // uncovered(store-refused-end)
-    wasi::detail::spawnOn(
-        loop,
-        wasi::detail::runFromGuest<ErrorCode>(state, std::make_shared<ChannelSink>(std::move(channel))));
-    return {};
+        return std::unexpected { std::move(piped.error()) }; // uncovered(store-refused-end)
+    wasi::detail::spawnOn(loop,
+                          wasi::detail::runFromGuest<ErrorCode>(
+                              state, std::make_shared<ChannelSink>(std::move(channel)), std::move(reserve)));
+    return BodyFeed::Started;
 }
 
 // ----- an incoming body -----
@@ -540,7 +562,8 @@ std::expected<ConsumedStreams, component::api::ComponentCallError> consumeBody(
     MessageBody body,
     typed::PassedFuture<BodyResult> const& res,
     FieldsEnvironment const& fields,
-    std::size_t maxChunk)
+    std::size_t maxChunk,
+    std::shared_ptr<HostByteBudget> budget)
 {
     if (auto* guest = std::get_if<GuestBody>(&body))
     { // uncovered(guest-consumes-own-body)
@@ -568,7 +591,10 @@ std::expected<ConsumedStreams, component::api::ComponentCallError> consumeBody(
         store,
         loop,
         std::make_shared<BodyReaderSource>(loop, std::move(incoming.reader), std::move(trailers)),
-        maxChunk);
+        maxChunk,
+        PumpBudget<ErrorCode> { .bytes = std::move(budget),
+                                .refused = internalError("the store's streams hold too many bytes"),
+                                .held = BodyHeldBytes });
     if (!pumped)
         return std::unexpected { std::move(pumped.error()) }; // uncovered(store-refused-end)
     return ConsumedStreams { std::move(std::get<0>(*pumped)), std::move(*future) };

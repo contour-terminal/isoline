@@ -249,8 +249,9 @@ namespace
       public:
         ForwardedBodySource(std::shared_ptr<core::http::IBodyReader> reader,
                             std::size_t maxChunk,
+                            PumpReserve reserve,
                             std::shared_ptr<BodyCutOff> cutOff) noexcept:
-            _body { std::move(reader), maxChunk }, _cutOff { std::move(cutOff) }
+            _body { std::move(reader), maxChunk, std::move(reserve) }, _cutOff { std::move(cutOff) }
         {
         }
 
@@ -469,14 +470,17 @@ namespace
         response.head.fields = headFieldsOf(*message.headers());
         auto& loop = host.services().loop;
         auto const maxChunk = std::max<std::size_t>(host.limits().maxReadChunk, 1);
+        auto const& budget = call.state<WasiContext>().streamBytes();
         auto body = message.takeBody();
         auto source = std::unique_ptr<core::http::IBodySource> {};
         auto result = std::shared_ptr<BodyResultState> {};
         if (auto* const guest = std::get_if<GuestBody>(&body))
         {
             run->channel = std::make_shared<GuestBodyChannel>(loop);
-            if (!feedChannel(loop, *guest, run->channel, http.environment().fieldsType, maxChunk))
-                return std::nullopt; // uncovered(store-refused-end)
+            auto const fed =
+                feedChannel(loop, *guest, run->channel, http.environment().fieldsType, maxChunk, budget);
+            if (!fed || *fed == BodyFeed::Refused)
+                return std::nullopt;
             source = std::make_unique<GuestBodySource>(
                 run->channel, declaredLength(*message.headers()), BodyOf::Response);
             result = guest->result.take();
@@ -485,7 +489,11 @@ namespace
         {
             // A middleware's: the response its client received, forwarded as it is.
             run->cutOff = std::make_shared<BodyCutOff>(loop);
-            source = std::make_unique<ForwardedBodySource>(incoming->reader, maxChunk, run->cutOff);
+            auto reserve = reservePump(budget, BodyHeldBytes);
+            if (reserve == nullptr)
+                return std::nullopt;
+            source = std::make_unique<ForwardedBodySource>(
+                incoming->reader, maxChunk, std::move(reserve), run->cutOff);
             result = incoming->result;
         }
         else // uncovered(service-response-consumed): consume-body takes the response's own with its body
@@ -551,7 +559,7 @@ core::async::Task<core::http::HttpResult<core::http::OutgoingResponse>> Componen
         co_return statusResponse(responseStatusOf(answer->error()));
     auto response = outgoingOf(*_http, std::move(run), **answer, _options.postResponseGrace);
     if (!response)
-        co_return statusResponse(500); // uncovered(response-unmade)
+        co_return statusResponse(500);
     co_return std::move(*response);
 }
 

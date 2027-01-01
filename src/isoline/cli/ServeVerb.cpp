@@ -33,6 +33,7 @@
 #include <isoline/cli/VerbSupport.hpp>
 #include <isoline/cli/Verbs.hpp>
 #include <isoline/component/Limits.hpp>
+#include <isoline/component/api/Bindings.hpp>
 #include <isoline/component/api/Component.hpp>
 #include <isoline/component/api/ComponentStore.hpp>
 #include <isoline/component/api/Linker.hpp>
@@ -216,6 +217,19 @@ namespace
         uint64_t _turnTicket = 0; ///< The ticket the turn in progress began with.
     };
 
+    /// Has @p slot's admission count what @p store's WASI context leaves behind: the chunks of its streams,
+    /// its queued output and its wasi:http objects, which what moves them keeps past the store.
+    void leaveCounted(AdmissionSlot& slot, componentApi::ComponentStore& store)
+    {
+        auto call = componentApi::HostComponentContext { store };
+        auto const& context = componentApi::typed::HostCall { call }.state<wasi::WasiContext>();
+        for (auto const& budget: { context.streamBytes(), context.outputBytes(), context.httpBytes() })
+            slot.leaves([held = std::weak_ptr<wasi::HostByteBudget const> { budget }] {
+                auto const left = held.lock();
+                return left == nullptr ? uint64_t { 0 } : uint64_t { left->held() };
+            });
+    }
+
     /// A store per request (D9), each admitted first (503 when there is no room) and leased (Task 16). The
     /// admission slot is what a request's life is counted by: held from before its store is made until after
     /// it is gone, so none is left once the admission has neither slots held nor requests queued.
@@ -240,6 +254,7 @@ namespace
             auto const slot = std::make_shared<AdmissionSlot>(std::move(*admitted));
             // The watchdog interrupts a store made past the drain's end at once.
             auto makeLease = MakeLease { [leases = _leases, slot](componentApi::ComponentStore& store) {
+                leaveCounted(*slot, store);
                 return std::make_shared<ServeLease>(leases, slot, store.interrupter());
             } };
             auto made = co_await makeStore(_parts, std::move(makeLease));
@@ -406,13 +421,13 @@ namespace
         auto componentLimits =
             component::ComponentLimits { .maxComponentBytes = context.limits.maxModuleBytes };
         auto storeLimits = runtime::StoreLimits {};
-        applyServeLimits(componentLimits, storeLimits);
+        auto limits = wasi::WasiLimits {};
+        applyServeLimits(componentLimits, storeLimits, limits);
         auto const choice =
             engineConfigFrom(arguments, context.features, context.limits, context.environment, storeLimits);
         if (!choice)
             co_return std::unexpected { choice.error() };
         auto const& engineConfig = choice->config;
-        auto const limits = wasi::WasiLimits {};
         // A budget no component fits is refused before the component is loaded: the least any store may take.
         auto const asked = admissionBoundsFrom(arguments).and_then([&](AdmissionBounds const& bounds) {
             return forStoresOf(bounds,

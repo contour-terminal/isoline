@@ -221,6 +221,36 @@ TEST_CASE("Descriptor.fileSourceReadsToTheEnd")
     }
 }
 
+TEST_CASE("Descriptor.streamsPastTheBudgetFail")
+{
+    auto fixture = WasiFixture {};
+    auto const limits = WasiLimits { .maxStreamHostBytes = PumpHeldBytes - 1 };
+    auto rig = GuestRig { fixture, FilesystemGuest, {}, limits };
+    auto root = fixture.files().root();
+    auto file = fixture.run(root->openAt(fs::SymlinkPolicy::NoFollow,
+                                         "f",
+                                         fs::OpenFlags::Create,
+                                         fs::DescriptorFlags::Read | fs::DescriptorFlags::Write));
+    REQUIRE(file.has_value());
+    auto own = rig.store().newObject(
+        rig.host().resourceTypes().filesystemTypesDescriptor,
+        std::make_unique<filesystem::HostDescriptor>(
+            std::shared_ptr<fs::IDescriptor> { std::move(*file) },
+            filesystem::descriptorEnvironment(fixture.services(), limits, rig.host().resourceTypes())));
+    REQUIRE(own.has_value());
+    REQUIRE(rig.callWith("hold", [value = *own](auto& builder) { builder.resource(value); }).end
+            == CallEnd::Returned);
+    auto const failure = fsFutureError(static_cast<uint32_t>(filesystem::caseIndexOf("insufficient-memory")));
+    runWith64(rig, "read-open", 0);
+    CHECK(statusOf(valueOf(rig.call("read", { 10 }))) == CopyStatus::Dropped);
+    CHECK(valueOf(rig.call("future")) == failure);
+    runWith64(rig, "write-open", 0);
+    CHECK(statusOf(valueOf(rig.call("write", { 10 }))) == CopyStatus::Dropped);
+    CHECK(valueOf(rig.call("future")) == failure);
+    run(rig, "append-open");
+    CHECK(valueOf(rig.call("future")) == failure);
+}
+
 TEST_CASE("Descriptor.neverReadIsBounded")
 {
     // Deviation: the in-memory model allocates a file's size, so the file is 1 MiB, not a 10 GiB sparse one.

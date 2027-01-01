@@ -47,21 +47,28 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 - **`read-via-stream` of `wasi:filesystem` reads a file to its end.** A component got the first 64 KiB of a longer
   file, and then the end of the stream, without an error.
-- **`--memory-budget` of `isoline serve` counts what a request may really take**: the whole stack of each of its threads,
-  the calls in progress of the interpreters, its tables, its live component values and handles, the instances of its
-  component, and the GC heap and exceptions of a component that can use them. It counted 100 to 132 MiB, while a request
-  could hold 500 MiB and more. A request counts for more now, so the default budget admits fewer at once: with compiled code 29
-  instead of 40, or 10 instead of 31 with `--mode deterministic`; with the interpreter 19 instead of 40
-  ([cli.md](docs/cli.md#the-memory-of-a-request)). A `--memory-budget` that worked may now be below one request, and
-  serve then exits 125 before it listens: the least is 140 MiB with compiled code, 391 MiB with `--mode deterministic`,
-  209 MiB with the interpreter and 196 MiB with the reference interpreter; 64 MiB more for a component that uses the GC
-  heap, and 11 MiB more for one that throws exceptions.
+- **`--memory-budget` of `isoline serve` counts what a request may really take**: the whole stack of each of its
+  threads, the calls in progress of the interpreters, its tables, its live component values and handles, the instances
+  of its component, and the GC heap and exceptions of a component that can use them. It counted 100 to 132 MiB, while
+  a request could hold 500 MiB and more. A request counts for more now, so the default budget admits fewer at once:
+  with compiled code 29 instead of 40, or 10 instead of 31 with `--mode deterministic`; with the interpreter 19
+  instead of 40 ([cli.md](docs/cli.md#the-memory-of-a-request)). A `--memory-budget` that worked may now be below one
+  request, and serve then exits 125 before it listens: the least is 141 MiB with compiled code, 393 MiB with
+  `--mode deterministic`, 210 MiB with the interpreter and 197 MiB with the reference interpreter; 64 MiB more for a
+  component that uses the GC heap, and 11 MiB more for one that throws exceptions.
 - **The headers a peer sent count against `maxHttpHostBytes`** (4 MiB for each store), as the guest's own do: those of
   the request, of the responses to its own requests, of trailers, and every clone of them. A guest could keep any number.
   Past the limit `send` answers `internal-error`, and a clone traps.
 - **What a guest gave back no longer stays in the host's memory**: a subtask that returned the handles lent to it kept
   the list of them until it was dropped, and a wasi:http `fields` kept the room of its deleted entries. A guest that kept
   thousands of either made the host hold hundreds of MiB that no limit counted.
+- **What the host holds of a guest's streams is limited**, to 64 MiB for each store by default
+  (`WasiLimits::maxStreamHostBytes`, `ISOLINE_WASI_LIMIT_STREAM_HOST_BYTES`) and 1 MiB for a request of `isoline serve`:
+  the chunks it took from standard output, files, TCP and HTTP bodies until they are written, and those it read for the
+  guest until they are taken, also after the guest dropped the stream. Nothing counted them before. As the budget fills,
+  chunks get smaller, and a stream past it fails at once with the error its interface has for it
+  ([wasi.md](docs/wasi.md)). What small writes to a WASI 0.2 output stream queue takes little more than its bytes now;
+  single bytes took 73 times theirs.
 - **`isoline serve` no longer crashes when it is stopped while a request waits for a store**
   (`--max-concurrent-requests`, `--memory-budget`). Such a request may still be served within `--drain-timeout`, and is
   refused after it.

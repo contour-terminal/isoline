@@ -10,6 +10,7 @@
 #include <algorithm>
 #include <array>
 #include <chrono>
+#include <cstddef>
 #include <cstdint>
 #include <initializer_list>
 #include <memory>
@@ -25,6 +26,7 @@
 #include <isoline/cli/ServeBounds.hpp>
 #include <isoline/cli/testing/ToolWorld.hpp>
 #include <isoline/component/Limits.hpp>
+#include <isoline/component/runtime/ComponentStore.hpp>
 #include <isoline/component/runtime/HandleTable.hpp>
 #include <isoline/component/runtime/Waitables.hpp>
 #include <isoline/execution/CompiledExecutor.hpp>
@@ -32,6 +34,7 @@
 #include <isoline/reference/ReferenceInterpreter.hpp>
 #include <isoline/runtime/ExecutionContext.hpp>
 #include <isoline/runtime/Limits.hpp>
+#include <isoline/runtime/ListBlocks.hpp>
 #include <isoline/runtime/RefSlot.hpp>
 #include <isoline/runtime/Store.hpp>
 #include <isoline/text/TextLimits.hpp>
@@ -97,7 +100,8 @@ TEST_CASE("ServeBounds.limitsAreLowered")
     // A component may declare 4 GiB of memory; under serve's cap it counts as the cap.
     auto component = isoline::component::ComponentLimits {};
     auto store = isoline::runtime::StoreLimits { .maxMemoryBytes = uint64_t { 4 } << 30 };
-    applyServeLimits(component, store);
+    auto wasi = isoline::wasi::WasiLimits {};
+    applyServeLimits(component, store, wasi);
     CHECK(store.maxMemoryBytes == 64 * MiB);
     CHECK(store.maxTableElements == 1'000'000);
     CHECK(store.maxStackValues == 262'144);
@@ -109,12 +113,16 @@ TEST_CASE("ServeBounds.limitsAreLowered")
     CHECK(component.maxHandles == 16'384);
     CHECK(component.maxComponentInstances == 1'000);
     CHECK(store.maxInstanceBytes == 64 * MiB);
+    CHECK(wasi.maxStreamHostBytes == MiB);
+    CHECK(wasi.maxOutputBacklog == 65'536);
 
     // A limit already lower stays.
     auto small = isoline::component::ComponentLimits { .maxThreads = 4 };
     auto smallStore = isoline::runtime::StoreLimits { .maxStackValues = 1'000, .maxMemoryBytes = 8 * MiB };
-    applyServeLimits(small, smallStore);
+    auto smallWasi = isoline::wasi::WasiLimits { .maxStreamHostBytes = 65'536 };
+    applyServeLimits(small, smallStore, smallWasi);
     CHECK(small.maxThreads == 4);
+    CHECK(smallWasi.maxStreamHostBytes == 65'536);
     CHECK(smallStore.maxMemoryBytes == 8 * MiB);
     CHECK(smallStore.maxStackValues == 1'000);
 }
@@ -149,7 +157,8 @@ TEST_CASE("ServeBounds.deterministicStackCoversServesLimit")
         SKIP("no compiled engine on this host");
     auto component = isoline::component::ComponentLimits {};
     auto store = isoline::runtime::StoreLimits {};
-    applyServeLimits(component, store);
+    auto wasi = isoline::wasi::WasiLimits {};
+    applyServeLimits(component, store, wasi);
     auto const config = servedConfig("compiled", "deterministic", store);
     CHECK(config.store.maxStackValues == store.maxStackValues);
     CHECK(config.nativeStackBytes
@@ -196,7 +205,8 @@ TEST_CASE("ServeBounds.worstCaseByEngineAndMode")
             auto component = isoline::component::ComponentLimits {};
             auto config =
                 EngineConfig { .engine = engine, .mode = mode, .nativeStackBytes = GuestStackBytes };
-            applyServeLimits(component, config.store);
+            auto wasi = isoline::wasi::WasiLimits {};
+            applyServeLimits(component, config.store, wasi);
             auto const nesting = isoline::runtime::fittedNesting(mode,
                                                                  component.fiberHostReserveBytes,
                                                                  component.maxNestedCalls,
@@ -204,12 +214,14 @@ TEST_CASE("ServeBounds.worstCaseByEngineAndMode")
                                                                  isoline::runtime::buildHopCost());
             auto const invocations = (16 * uint64_t { nesting.nesting }) + component.maxNestedCalls;
             auto const frames = frameBytesOf(engine, invocations);
-            auto const wasi = isoline::wasi::WasiLimits {};
             auto const tables = uint64_t { 1'000'000 } * sizeof(isoline::runtime::RefSlot);
             auto const handles = isoline::component::runtime::handleTableBytesBound(16'384, 1'000)
                                  + (16'384 * isoline::component::runtime::UnchargedWaitableBytes);
             // What a store of any component takes, whatever the engine.
-            auto const fixed = (64 * MiB) + tables + (16 * MiB) + handles + wasi.maxHttpHostBytes;
+            auto const queue = 3 * isoline::runtime::listBlockBytes<std::vector<std::byte>>();
+            auto const output = 2 * ((2 * uint64_t { 65'536 + 4'096 }) + queue);
+            auto const lists = isoline::component::runtime::ComponentStore::listSlackBytesBound();
+            auto const fixed = (64 * MiB) + tables + (16 * MiB) + handles + (4 * MiB) + MiB + output + lists;
             CHECK(worstCaseStoreBytes(component, config, wasi, {})
                   == fixed + (16 * nesting.hostBytes) + frames);
 
@@ -254,9 +266,10 @@ TEST_CASE("ServeBounds.aComponentPaysForWhatItsModulesUse")
     };
     auto component = isoline::component::ComponentLimits {};
     auto config = EngineConfig {};
-    applyServeLimits(component, config.store);
+    auto wasi = isoline::wasi::WasiLimits {};
+    applyServeLimits(component, config.store, wasi);
     auto const counted = [&](GuestUse use) {
-        return worstCaseStoreBytes(component, config, isoline::wasi::WasiLimits {}, use);
+        return worstCaseStoreBytes(component, config, wasi, use);
     };
     for (auto const& row:
          { Row { Plain, GcHeapUse::None, ExceptionUse::None },
@@ -302,9 +315,10 @@ TEST_CASE("ServeBounds.defaultBudgetAdmits")
         CAPTURE(row.engine, row.mode);
         auto component = isoline::component::ComponentLimits {};
         auto store = isoline::runtime::StoreLimits {};
-        applyServeLimits(component, store);
-        auto const counted = worstCaseStoreBytes(
-            component, servedConfig(row.engine, row.mode, store), isoline::wasi::WasiLimits {}, {});
+        auto wasi = isoline::wasi::WasiLimits {};
+        applyServeLimits(component, store, wasi);
+        auto const counted =
+            worstCaseStoreBytes(component, servedConfig(row.engine, row.mode, store), wasi, {});
         CAPTURE(counted);
         CHECK(ServeAdmission { loop, AdmissionBounds { .perStoreBytes = counted } }.slots() >= row.admitted);
     }
@@ -406,6 +420,52 @@ TEST_CASE("ServeBounds.closedAdmitsNobody")
                              &Request::admission));
     CHECK(admission.live() == 0);
     CHECK(admission.queued() == 0);
+}
+
+// What an ended store left behind, a chunk whose reader stands still, holds no slot and hides from live(),
+// which the drain waits on; but the store that no longer fits beside it waits until it is gone.
+TEST_CASE("ServeBounds.leftoversCountAgainstTheBudget")
+{
+    auto loop = core::net::PlatformLoop {};
+    auto left = uint64_t { 0 };
+    auto admission = ServeAdmission { loop,
+                                      AdmissionBounds { .maxConcurrent = 256,
+                                                        .maxQueued = 16,
+                                                        .memoryBudget = 250 * MiB,
+                                                        .perStoreBytes = 100 * MiB,
+                                                        .maxWait = 1h } };
+    auto decided = std::vector<Request>(4);
+    loop.spawn(admitInto(&admission, decided.data()));
+    turn(loop, 20ms);
+    REQUIRE(decided[0].slot.has_value());
+    decided[0].slot->leaves([&left] { return left; });
+    decided[0].slot->leaves([] { return uint64_t { 0 }; });
+    // While its store lives, its bytes are part of the store's worst case.
+    left = 51 * MiB;
+    loop.spawn(admitInto(&admission, &decided[1]));
+    turn(loop, 20ms);
+    CHECK(decided[1].admission == Admission::Admitted);
+    decided[0].slot.reset();
+    CHECK(admission.live() == 1);
+    loop.spawn(admitInto(&admission, &decided[2]));
+    turn(loop, 20ms);
+    CHECK(decided[2].admission == Admission::Waiting);
+    // 50 MiB are what two stores leave of the budget.
+    left = 50 * MiB;
+    turn(loop, 20ms);
+    CHECK(decided[2].admission == Admission::Admitted);
+    // Gone, it is asked no more.
+    left = 0;
+    decided[2].slot.reset();
+    loop.spawn(admitInto(&admission, &decided[3]));
+    turn(loop, 20ms);
+    CHECK(decided[3].admission == Admission::Admitted);
+    left = 51 * MiB;
+    decided[3].slot.reset();
+    auto again = Request {};
+    loop.spawn(admitInto(&admission, &again));
+    turn(loop, 20ms);
+    CHECK(again.admission == Admission::Admitted);
 }
 
 TEST_CASE("ServeBounds.memoryBudgetAdmits")

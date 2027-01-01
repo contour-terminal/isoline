@@ -12,8 +12,10 @@
 #include <cstddef>
 #include <cstdint>
 #include <expected>
+#include <ranges>
 #include <vector>
 
+#include <isoline/wasi/Pump.hpp>
 #include <isoline/wasi/testing/CliGuest.hpp>
 #include <isoline/wasi/testing/WasiFixture.hpp>
 #include <isoline/wasi/testing/WasiGuest.hpp>
@@ -199,4 +201,46 @@ TEST_CASE("Pump.zeroLengthReadTakesNothing")
     CHECK(countOf(empty) == 0);
     CHECK(countOf(valueOf(rig.call("stdin-read", { 2000 }))) == 924);
     CHECK(input.asked.size() == 1);
+}
+
+// A budget with room for one pump and nothing else: its chunks are the small ones it reserved, and every byte
+// arrives, with no wake but the pump's own.
+TEST_CASE("Pump.movesOnAFullBudget")
+{
+    constexpr auto Total = std::size_t { 10'000 };
+    auto fixture = WasiFixture {};
+    auto input = SpyInput { Total, Total };
+    fixture.useInput(input);
+    auto const limits = WasiLimits { .maxStreamHostBytes = PumpHeldBytes };
+    auto rig = GuestRig { fixture, CliGuest, Grants {}, limits };
+    run(rig, "stdin-open");
+    CHECK(rig.context().streamBytes()->held() == PumpHeldBytes);
+    CHECK(valueOf(rig.call("stdin-drain", { 32 * 1024 })) == Total);
+    CHECK(valueOf(rig.call("stdin-sum")) == spySum(Total));
+    CHECK(std::ranges::all_of(input.asked, [](std::size_t asked) { return asked == ReservedChunkBytes; }));
+    // The pump ended with its input: what it held is free for the next.
+    CHECK(rig.context().streamBytes()->held() == 0);
+    run(rig, "stdout-open");
+    for ([[maybe_unused]] auto const round: std::views::iota(0, 4))
+        CHECK(countOf(valueOf(rig.call("stdout-write", { 5'000 }))) == ReservedChunkBytes);
+    run(rig, "stdout-close");
+    CHECK(valueOf(rig.call("stdout-future")) == FutureOk);
+    CHECK(fixture.standardOutput().text().size() == 4 * ReservedChunkBytes);
+    CHECK(rig.context().streamBytes()->held() == 0);
+}
+
+// With room for no pump, the guest gets a stream that ended and a future that failed, as for any other error.
+TEST_CASE("Pump.refusedWithoutRoom")
+{
+    auto fixture = WasiFixture { "input" };
+    auto rig =
+        GuestRig { fixture, CliGuest, Grants {}, WasiLimits { .maxStreamHostBytes = PumpHeldBytes - 1 } };
+    run(rig, "stdin-open");
+    CHECK(statusOf(valueOf(rig.call("stdin-read", { 10 }))) == CopyStatus::Dropped);
+    CHECK(valueOf(rig.call("stdin-future")) == futureError(0));
+    run(rig, "stdout-open");
+    CHECK(statusOf(valueOf(rig.call("stdout-write", { 10 }))) == CopyStatus::Dropped);
+    CHECK(valueOf(rig.call("stdout-future")) == futureError(0));
+    CHECK(fixture.standardOutput().text().empty());
+    CHECK(rig.context().streamBytes()->held() == 0);
 }

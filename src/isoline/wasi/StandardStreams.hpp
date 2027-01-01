@@ -23,6 +23,9 @@
 #include <optional>
 #include <vector>
 
+#include <isoline/runtime/ListBlocks.hpp>
+#include <isoline/wasi/HostBytes.hpp>
+
 namespace isoline::wasi
 {
 
@@ -44,11 +47,25 @@ class ProgressSignal
     void wake();
 
   private:
+    /// What one wait ends with: closed, and never pushed to, so that it allocates nothing for an item.
     using Queue = core::async::AsyncQueue<uint8_t>;
 
     core::net::EventLoop* _loop;
     std::vector<std::weak_ptr<Queue>> _waiters {};
 };
+
+/// The most bytes one blocking write of a WASI 0.2.9 output-stream takes (the interface's own number).
+inline constexpr auto MaxBlockingWrite = std::size_t { 4096 };
+
+/// The most host bytes WASI 0.2.9's writes keep queued on a context's standard output and error.
+/// @param backlog WasiLimits::maxOutputBacklog, which one blocking write may run past.
+/// @return The bytes: twice those queued, since a chunk that small writes are appended to doubles as it
+/// grows, and the queue's own blocks: a part-empty one at each end, and one that libc++ keeps when emptied.
+[[nodiscard]] constexpr uint64_t outputQueueBytesBound(std::size_t backlog) noexcept
+{
+    constexpr auto QueueBytes = 3 * runtime::listBlockBytes<std::vector<std::byte>>();
+    return 2 * ((2 * (uint64_t { backlog } + MaxBlockingWrite)) + QueueBytes);
+}
 
 /// Whether an OrderedOutput's writer runs.
 enum class OutputWriter : uint8_t
@@ -66,11 +83,15 @@ class OrderedOutput final: public std::enable_shared_from_this<OrderedOutput>
     /// @param loop The loop the writer runs on; outlives the output.
     /// @param output The stream written; outlives the output.
     /// @param capacity The bytes queued past which hasRoom() says no (WasiLimits::maxOutputBacklog).
+    /// @param queued Counts the bytes queued, for whoever asks once the store is gone; null: nobody does.
     OrderedOutput(core::net::EventLoop& loop,
                   core::net::IOutputStream& output,
-                  std::size_t capacity) noexcept;
+                  std::size_t capacity,
+                  std::shared_ptr<HostByteBudget> queued = {}) noexcept;
 
-    /// Queues @p bytes behind every byte queued before, and starts the writer when it is idle.
+    /// Queues @p bytes behind every byte queued before, and starts the writer when it is idle. Few bytes are
+    /// written together with those queued just before them, so that a guest that writes one byte at a time
+    /// does not make the queue hold an allocation for each.
     /// @return The mark of the queue's end after them, for written().
     [[nodiscard]] uint64_t enqueue(std::vector<std::byte> bytes);
 
@@ -106,6 +127,7 @@ class OrderedOutput final: public std::enable_shared_from_this<OrderedOutput>
     std::size_t _capacity;
     std::deque<std::vector<std::byte>> _chunks {};
     std::size_t _pending = 0;
+    HostBytesCharge _queued; ///< _pending, as the context's outputBytes() counts it.
     uint64_t _queuedMark = 0;
     uint64_t _writtenMark = 0;
     std::optional<core::net::NetError> _failure {};

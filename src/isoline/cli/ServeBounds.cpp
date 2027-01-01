@@ -12,6 +12,7 @@
 #include <isoline/reference/ReferenceInterpreter.hpp>
 #include <isoline/runtime/RefSlot.hpp>
 #include <isoline/runtime/Store.hpp>
+#include <isoline/wasi/StandardStreams.hpp>
 
 namespace isoline::cli
 {
@@ -92,10 +93,12 @@ namespace
     }
 } // namespace
 
-void applyServeLimits(component::ComponentLimits& component, runtime::StoreLimits& store) noexcept
+void applyServeLimits(component::ComponentLimits& component,
+                      runtime::StoreLimits& store,
+                      wasi::WasiLimits& wasi) noexcept
 {
     for (auto const& row: ServeLimitRows)
-        row.lower(component, store, row.value);
+        row.lower(component, store, wasi, row.value);
 }
 
 GuestUse guestUseOf(std::span<api::Module const> modules) noexcept
@@ -130,12 +133,33 @@ uint64_t worstCaseStoreBytes(component::ComponentLimits const& component,
         use.exceptions == ExceptionUse::Throws ? runtime::Store::exceptionBytesBound(store) : 0;
     return store.maxMemoryBytes + tables + stacks + frameHeapBytesOf(component, engine)
            + component.maxLiveValueBytes + handles + gcHeap + exceptions + use.instanceBytes
-           + uint64_t { wasi.maxHttpHostBytes };
+           + component::runtime::ComponentStore::listSlackBytesBound() + uint64_t { wasi.maxHttpHostBytes }
+           + uint64_t { wasi.maxStreamHostBytes } + wasi::outputQueueBytesBound(wasi.maxOutputBacklog);
 }
 
 ServeAdmission::ServeAdmission(core::net::EventLoop& loop, AdmissionBounds bounds) noexcept:
     _loop { &loop }, _bounds { bounds }, _slots { slotsOf(bounds) }
 {
+}
+
+uint64_t ServeAdmission::leftoverBytes()
+{
+    auto total = uint64_t { 0 };
+    std::erase_if(_leftovers, [&total](LeftoverBytes const& leftover) {
+        auto const bytes = leftover();
+        total += bytes;
+        return bytes == 0;
+    });
+    return total;
+}
+
+bool ServeAdmission::hasRoom()
+{
+    if (_live >= _slots || (_closesAt && _loop->clock().now() >= *_closesAt))
+        return false;
+    // One more store fits: _slots says so.
+    auto const stores = (uint64_t { _live } + 1) * _bounds.perStoreBytes;
+    return _bounds.perStoreBytes == 0 || leftoverBytes() <= _bounds.memoryBudget - stores;
 }
 
 core::async::Task<std::optional<AdmissionSlot>> ServeAdmission::admit()
@@ -172,8 +196,10 @@ AdmissionSlot::AdmissionSlot(ServeAdmission& admission) noexcept: _admission { &
 
 AdmissionSlot::~AdmissionSlot()
 {
-    if (_admission != nullptr)
-        --_admission->_live;
+    if (_admission == nullptr)
+        return;
+    --_admission->_live;
+    _admission->_leftovers.splice(_admission->_leftovers.end(), _leftovers);
 }
 
 } // namespace isoline::cli

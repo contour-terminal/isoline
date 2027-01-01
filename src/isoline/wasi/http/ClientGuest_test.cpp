@@ -22,6 +22,7 @@
 #include <isoline/component/api/testing/ApiFixtures.hpp>
 #include <isoline/component/canonical/Values.hpp>
 #include <isoline/component/runtime/testing/StoreFixtures.hpp>
+#include <isoline/wasi/Pump.hpp>
 #include <isoline/wasi/WasiContext.hpp>
 #include <isoline/wasi/http/testing/ClientWorld.hpp>
 #include <isoline/wasi/http/testing/HttpClientGuest.hpp>
@@ -237,6 +238,33 @@ TEST_CASE("ClientGuest.trailersPastTheStoresHttpBytesFailTheRead")
     CHECK(fitting.end == CallEnd::Returned);
     CHECK(fitting.value == 0);
     CHECK(trailersOf(8192).end == CallEnd::Failed);
+}
+
+// With room for one stream and no chunk but its own small one, a request's body and a response's pass whole,
+// one after the other; with room for none, the send fails.
+TEST_CASE("ClientGuest.bodiesAreHeldToTheStreamBudget")
+{
+    auto const answer = patternOf(20'000);
+    {
+        auto world = ClientWorld {};
+        auto server = TestServer { world.loop, Reply { .status = 201, .body = answer } };
+        auto guest = HttpGuest {
+            world, isoline::wasi::WasiLimits { .maxStreamHostBytes = isoline::wasi::http::BodyHeldBytes }
+        };
+        CHECK(guest.post("127.0.0.1:" + std::to_string(server.port()), 10'000) == 201);
+        REQUIRE(server.seen.size() == 1);
+        CHECK(server.seen.front().body == patternOf(10'000));
+        CHECK(guest.call("body") == answer.size());
+        CHECK(guest.call("sum") == sumOf(answer));
+        CHECK(guest.call("trailers") == 0);
+    }
+    auto world = ClientWorld {};
+    auto server = TestServer { world.loop, Reply {} };
+    auto guest = HttpGuest {
+        world, isoline::wasi::WasiLimits { .maxStreamHostBytes = isoline::wasi::http::BodyHeldBytes - 1 }
+    };
+    CHECK(guest.post("127.0.0.1:" + std::to_string(server.port()), 10)
+          == (HttpErrorBit | caseIndexOf<ErrorCode>("internal-error")));
 }
 
 TEST_CASE("ClientGuest.deniedDestinationResolvesBodyResult")

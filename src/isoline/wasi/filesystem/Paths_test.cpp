@@ -21,6 +21,7 @@
 
 #include <isoline/component/api/Bindings.hpp>
 #include <isoline/component/api/ComponentStore.hpp>
+#include <isoline/wasi/Pump.hpp>
 #include <isoline/wasi/filesystem/ErrorMapping.hpp>
 #include <isoline/wasi/filesystem/HostDescriptor.hpp>
 #include <isoline/wasi/testing/FilesystemGuest.hpp>
@@ -29,6 +30,7 @@
 
 using namespace isoline::wasi;
 using isoline::wasi::testing::FilesystemGuest;
+using isoline::wasi::testing::fsFutureError;
 using isoline::wasi::testing::GuestRig;
 using isoline::wasi::testing::WasiFixture;
 namespace api = isoline::component::api;
@@ -537,6 +539,24 @@ TEST_CASE("Directories.guestDropsStream")
     // The listing's coroutine let go of the descriptor and the directory stream; the future resolved.
     CHECK(listing.watch.expired());
     CHECK(listing.call("future") == 0);
+}
+
+// Where the store's streams have no more room, a listing takes one entry at a time, and every one; where
+// there is none for the listing, it fails.
+TEST_CASE("Directories.heldToTheStreamBudget")
+{
+    auto listing = Listing { 50, WasiLimits { .maxStreamHostBytes = PumpHeldBytes } };
+    std::ignore = listing.call("dir-open");
+    CHECK(listing.call("dir-count", { 64 }) == 50);
+    CHECK(listing.call("dir-most") == 1);
+    CHECK(listing.call("future") == 0);
+    CHECK(listing.rig.context().streamBytes()->held() == 0);
+
+    auto refused = Listing { 50, WasiLimits { .maxStreamHostBytes = PumpHeldBytes - 1 } };
+    std::ignore = refused.call("dir-open");
+    CHECK(refused.call("dir-count", { 64 }) == 0);
+    CHECK(refused.call("future")
+          == fsFutureError(static_cast<uint32_t>(filesystem::caseIndexOf("insufficient-memory"))));
 }
 
 TEST_CASE("Directories.zeroLengthReadTakesNothing")

@@ -22,6 +22,7 @@
 #include <utility>
 #include <vector>
 
+#include <isoline/wasi/Pump.hpp>
 #include <isoline/wasi/sockets/ErrorMapping.hpp>
 #include <isoline/wasi/sockets/HostTcpSocket.hpp>
 #include <isoline/wasi/testing/CliGuest.hpp>
@@ -158,6 +159,18 @@ TEST_CASE("TcpData.sendOnceEver")
     CHECK(statusOf(world.await("read", { 10 })) == CopyStatus::Dropped);
     CHECK(world.await("receive-future")
           == testing::futureError(std::to_underlying(SocketError::InvalidState)));
+}
+
+TEST_CASE("TcpData.streamsPastTheBudgetAreOutOfMemory")
+{
+    auto connected = Connected { WasiLimits { .maxStreamHostBytes = PumpHeldBytes - 1 } };
+    auto& world = connected.world;
+    auto const failure = testing::futureError(std::to_underlying(SocketError::OutOfMemory));
+    REQUIRE(world.await("send-open", { 0 }) == 0);
+    CHECK(world.await("send-future") == failure);
+    REQUIRE(world.await("receive-open", { 0 }) == 0);
+    CHECK(statusOf(world.await("read", { 10 })) == CopyStatus::Dropped);
+    CHECK(world.await("receive-future") == failure);
 }
 
 TEST_CASE("TcpData.notConnectedIsInvalidState")

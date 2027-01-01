@@ -196,7 +196,8 @@ TEST_CASE("ServeMemory.countHoldsWhatARequestHolds")
             {
                 auto limits = isoline::component::ComponentLimits {};
                 auto store = isoline::api::StoreLimits {};
-                isoline::cli::applyServeLimits(limits, store);
+                auto wasi = isoline::wasi::WasiLimits {};
+                isoline::cli::applyServeLimits(limits, store, wasi);
                 store.maxStackValues *= factor;
                 auto const isCompiled = engineKind == ExecutionEngine::Compiled;
                 // As deep as the stack values allow; compiled code, whose stacks are counted whole however
@@ -389,7 +390,8 @@ TEST_CASE("ServeMemory.everyPartHoldsWhatFillsIt")
         {
             auto limits = isoline::component::ComponentLimits {};
             auto store = isoline::api::StoreLimits {};
-            isoline::cli::applyServeLimits(limits, store);
+            auto wasi = isoline::wasi::WasiLimits {};
+            isoline::cli::applyServeLimits(limits, store, wasi);
             auto options = asyncOptions(engineKind);
             options.storeLimits = store;
             auto const harness = Harness { componentOfText(hoard.text), options };
@@ -401,7 +403,7 @@ TEST_CASE("ServeMemory.everyPartHoldsWhatFillsIt")
             auto const whole = counted();
             hoard.without(limits, store);
             auto const part = whole - counted();
-            isoline::cli::applyServeLimits(limits = {}, store = {});
+            isoline::cli::applyServeLimits(limits = {}, store = {}, wasi);
 
             auto const none = heldFor(harness, limits, 0);
             auto const full = heldFor(harness, limits, hoard.fill);
@@ -451,7 +453,8 @@ TEST_CASE("ServeMemory.instancesOfOneModuleAreCounted")
     constexpr auto Times = uint32_t { 20 };
     auto limits = isoline::component::ComponentLimits {};
     auto storeLimits = isoline::api::StoreLimits {};
-    isoline::cli::applyServeLimits(limits, storeLimits);
+    auto wasi = isoline::wasi::WasiLimits {};
+    isoline::cli::applyServeLimits(limits, storeLimits, wasi);
     for (auto const engineKind: enginesWithCompiled())
     {
         CAPTURE(std::to_underlying(engineKind));
@@ -581,7 +584,8 @@ TEST_CASE("ServeMemory.keptSubtasksHoldNoLenders")
     constexpr auto Kept = uint32_t { 200 };
     auto limits = isoline::component::ComponentLimits {};
     auto storeLimits = isoline::api::StoreLimits {};
-    isoline::cli::applyServeLimits(limits, storeLimits);
+    auto wasi = isoline::wasi::WasiLimits {};
+    isoline::cli::applyServeLimits(limits, storeLimits, wasi);
     for (auto const engineKind: enginesWithCompiled())
     {
         auto options = asyncOptions(engineKind);

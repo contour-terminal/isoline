@@ -10,7 +10,6 @@
 // pumped to the guest's stream a chunk at a time as the guest reads, and its trailers resolve the trailers
 // future.
 
-#include <core/async/AsyncQueue.hpp>
 #include <core/async/Task.hpp>
 #include <core/async/WhenAny.hpp>
 #include <core/http/Body.hpp>
@@ -29,6 +28,7 @@
 
 #include <isoline/component/api/HostStreams.hpp>
 #include <isoline/wasi/Pump.hpp>
+#include <isoline/wasi/SlotQueue.hpp>
 #include <isoline/wasi/generated/http/types.hpp>
 #include <isoline/wasi/http/ErrorMapping.hpp>
 #include <isoline/wasi/http/HostFields.hpp>
@@ -129,6 +129,10 @@ struct ConsumedBody
 /// A message's body.
 using MessageBody = std::variant<GuestBody, IncomingBody, ConsumedBody>;
 
+/// What the pump of a body counts for, in place of PumpHeldBytes: a guest's body waits on both sides of its
+/// channel, a peer's in a race with its cut-off, and both carry HTTP's errors, which are large.
+inline constexpr auto BodyHeldBytes = std::size_t { 7168 } + (2 * ReservedChunkBytes);
+
 /// What a sent guest body shares between its stream's pump (the guest's side) and the body source (the
 /// connection's): a rendezvous of one chunk, and the trailers.
 class GuestBodyChannel
@@ -140,10 +144,9 @@ class GuestBodyChannel
     /// @param loop The loop both sides run on.
     explicit GuestBodyChannel(core::net::EventLoop& loop);
 
-    /// The guest wrote @p bytes: hands them to the source, and completes once it took them.
+    /// The guest wrote @p chunk: hands it to the source, its charge with it, and completes once it took it.
     /// @return How many it took (all); or the end of the channel (the source went away).
-    [[nodiscard]] core::async::Task<std::expected<std::size_t, ErrorCode>> write(
-        std::vector<std::byte> bytes);
+    [[nodiscard]] core::async::Task<std::expected<std::size_t, ErrorCode>> write(HeldBytes chunk);
 
     /// The guest closed its stream.
     void finish();
@@ -152,7 +155,7 @@ class GuestBodyChannel
     void resolveTrailers(Trailers trailers);
 
     /// The next chunk the guest wrote; empty at the end, none when the channel closed.
-    [[nodiscard]] core::async::Task<std::optional<std::vector<std::byte>>> next();
+    [[nodiscard]] core::async::Task<std::optional<HeldBytes>> next();
 
     /// The trailers; none when the channel closed first.
     [[nodiscard]] core::async::Task<std::optional<Trailers>> trailers();
@@ -161,9 +164,9 @@ class GuestBodyChannel
     void close();
 
   private:
-    core::async::AsyncQueue<std::vector<std::byte>> _chunks;
-    core::async::AsyncQueue<uint8_t> _taken;
-    core::async::AsyncQueue<Trailers> _trailers;
+    SlotQueue<HeldBytes> _chunks;
+    SlotQueue<uint8_t> _taken;
+    SlotQueue<Trailers> _trailers;
 };
 
 /// The guest's contents and trailers as a core::http body source (D6): its length the declared one, else
@@ -198,6 +201,7 @@ class GuestBodySource final: public core::http::IBodySource
     std::optional<uint64_t> _knownLength;
     BodyOf _of;
     uint64_t _sent = 0;
+    HeldBytes _charged {}; ///< What the chunk next() gave last counts for, its bytes the connection's.
 };
 
 /// Cuts off the reads of an incoming body, which wait for a peer that may never send: core::http's
@@ -206,10 +210,7 @@ class BodyCutOff
 {
   public:
     /// @param loop The loop the reads run on.
-    explicit BodyCutOff(core::net::EventLoop& loop):
-        _wakes { loop, core::async::AsyncQueueOptions { .capacity = 1 } }
-    {
-    }
+    explicit BodyCutOff(core::net::EventLoop& loop): _wakes { loop } {}
 
     /// Ends the read that waits, on the loop's next turns, and every later one at once.
     void cut() noexcept { _wakes.close(); }
@@ -234,24 +235,28 @@ class BodyCutOff
     [[nodiscard]] core::async::Task<void> readInto(core::async::Task<T> read, std::optional<T>* result)
     {
         result->emplace(co_await std::move(read));
-        std::ignore = _wakes.push(uint8_t { 1 });
+        _wakes.push(uint8_t { 1 });
     }
 
     /// Completes once the read ended, or was cut off.
     [[nodiscard]] core::async::Task<void> untilWoken() { std::ignore = co_await _wakes.pop(); }
 
-    core::async::AsyncQueue<uint8_t> _wakes; ///< The read's end; closed: cut off.
+    SlotQueue<uint8_t> _wakes; ///< The read's end; closed: cut off.
 };
 
 /// An incoming body as a body source (D9: a middleware forwards the request it was handed, or the response it
-/// received): chunked, its trailers the reader's, a chunk of at most @p maxChunk bytes at a time.
+/// received): chunked, its trailers the reader's, a chunk of at most @p maxChunk bytes at a time, each
+/// counted against the forwarding store's budget until the connection asks for the next.
 class IncomingBodySource final: public core::http::IBodySource
 {
   public:
     /// @param reader The body (its share).
     /// @param maxChunk The most bytes of one chunk.
-    IncomingBodySource(std::shared_ptr<core::http::IBodyReader> reader, std::size_t maxChunk) noexcept:
-        _reader { std::move(reader) }, _maxChunk { maxChunk }
+    /// @param reserve What it holds of the store's budget; null: there was no room, and the body fails.
+    IncomingBodySource(std::shared_ptr<core::http::IBodyReader> reader,
+                       std::size_t maxChunk,
+                       PumpReserve reserve) noexcept:
+        _reader { std::move(reader) }, _maxChunk { maxChunk }, _reserve { std::move(reserve) }
     {
     }
 
@@ -262,10 +267,7 @@ class IncomingBodySource final: public core::http::IBodySource
         return core::http::TrailerIntent::Possible;
     }
 
-    [[nodiscard]] core::async::Task<core::http::HttpResult<core::http::BodyChunk>> next() override
-    {
-        return _reader->read(_maxChunk);
-    }
+    [[nodiscard]] core::async::Task<core::http::HttpResult<core::http::BodyChunk>> next() override;
 
     [[nodiscard]] core::async::Task<core::http::HttpResult<core::http::Fields>> trailers() override
     {
@@ -275,18 +277,29 @@ class IncomingBodySource final: public core::http::IBodySource
   private:
     std::shared_ptr<core::http::IBodyReader> _reader;
     std::size_t _maxChunk;
+    PumpReserve _reserve;
+    HeldBytes _charged {}; ///< What the chunk next() gave last counts for, its bytes the connection's.
+};
+
+/// Whether a guest's body is sent.
+enum class BodyFeed : uint8_t
+{
+    Refused = 0, ///< The store's streams hold too many bytes: the channel is closed, and the body fails.
+    Started,     ///< It is.
 };
 
 /// Feeds @p channel from @p body: pipes its stream (none: ends at once) and its trailers future. Called on
 /// the store's thread; the stream's pump runs on @p loop, a chunk of at most @p maxChunk bytes at a time.
 /// @param fieldsType `wasi:http/types#fields`, the trailers' type.
-/// @return Nothing; or the store's refusal.
-[[nodiscard]] std::expected<void, component::api::ComponentCallError> feedChannel(
+/// @param budget The store's WasiContext::streamBytes(), which a stream's pump counts against.
+/// @return Whether it is fed; or the store's refusal.
+[[nodiscard]] std::expected<BodyFeed, component::api::ComponentCallError> feedChannel(
     core::net::EventLoop& loop,
     GuestBody& body,
     std::shared_ptr<GuestBodyChannel> channel,
     component::api::HostResourceType const& fieldsType,
-    std::size_t maxChunk);
+    std::size_t maxChunk,
+    std::shared_ptr<HostByteBudget> budget);
 
 /// The state an incoming body's trailers future reads: its trailers once its reader reached the end, or its
 /// error. Thread-safe.
@@ -346,6 +359,8 @@ using ConsumedStreams =
 /// Hands @p body to the guest (`consume-body`, D6): a guest body as it is, an incoming one pumped from its
 /// reader (chunks of @p maxChunk bytes) with its trailers future (immutable fields of @p fields); the guest's
 /// @p res resolves the body's result. Called on the store's thread.
+/// @param budget The store's WasiContext::streamBytes(), which the pump counts against; with no room for it,
+///        the stream ends at once and the trailers fail with `internal-error`.
 /// @return The stream and the trailers future; or the store's refusal.
 [[nodiscard]] std::expected<ConsumedStreams, component::api::ComponentCallError> consumeBody(
     component::api::ComponentStore& store,
@@ -353,6 +368,7 @@ using ConsumedStreams =
     MessageBody body,
     typed::PassedFuture<BodyResult> const& res,
     FieldsEnvironment const& fields,
-    std::size_t maxChunk);
+    std::size_t maxChunk,
+    std::shared_ptr<HostByteBudget> budget);
 
 } // namespace isoline::wasi::http

@@ -275,6 +275,14 @@ claimed by one stream at a time; bytes a stream read but its guest never took (i
 next stream first, up to `WasiLimits::maxStdinRemainder`. Standard output and error are each one ordered queue,
 which `wasi:cli/stdout@0.3.2`'s streams and the 0.2.9 layer's `output-stream` share.
 
+A chunk the host took from a guest's stream, or read for it, may so outlive the stream, and the store: a log whose
+reader stands still holds it as long. It counts against the store's `maxStreamHostBytes` from before it is copied until
+it is written or taken, and every stream counts for 4 KiB of its own, and an HTTP body for 8 KiB, until the last of it
+is done. The chunks share half of that budget: as it fills they get smaller, down to the 512 bytes that are part of what
+each stream counts for. The other half is for the streams; one there is no room for ends at once, and its future fails
+(`io`, `insufficient-memory`, `out-of-memory`, `internal-error`). No stream waits for another one's bytes, which may
+wait for a peer or for the guest itself.
+
 The network is held the same way (P14b D4, D5): a TCP socket, its connection or its listener is held by share, and
 `send`'s and `receive`'s pumps and the accept stream each hold one, so the streams complete after the guest dropped
 the socket and the OS socket closes after the last share (WIT). An incoming body's reader and a fields' data are
@@ -298,13 +306,14 @@ each `WasiContext`):
 | `maxEnvironmentBytes` | 1 MiB | the context is not made (`EnvironmentTooLarge`) |
 | `maxPreopens` | 256 | the context is not made (`TooManyPreopens`) |
 | `maxStdinRemainder` | 64 KiB | the newest bytes not taken are lost |
-| `maxOutputBacklog` | 1 MiB | a 0.2.9 `check-write` permits no more; a write past the permit traps |
+| `maxOutputBacklog` | 1 MiB | a 0.2.9 `check-write` permits no more; a write past the permit traps, and a blocking write waits |
 | `maxSockets` | 1,024 | a context's TCP and UDP sockets together; `create` is `out-of-memory` |
 | `maxPendingLookups` | 64 | a context's lookups waiting or running; one more is `other("too many lookups")` |
 | `maxInFlightLookups` | 8 | the process's lookups running at once (the native services'); the rest wait their turn |
 | `maxListenBacklog` | 4,096 | a guest's larger backlog is clamped to it |
 | `maxQueuedDatagramOperations` | 64 | a UDP socket's sends or receives queued per direction; one more is `out-of-memory` |
 | `maxHttpHostBytes` | 4 MiB | a store's wasi:http fields, requests and responses together, a peer's as the guest's own; past it a constructor or `clone` traps, a mutation or `from-list` is `size-exceeded`, a request setter is refused, and a `send` answers `internal-error` in place of the response |
+| `maxStreamHostBytes` | 64 MiB | what the host holds of a store's streams: chunks get smaller, and one stream more than fit fails ([above](#shared-ownership-below-the-handle)) |
 
 The store's own limits (handles, tasks, memory) bound the rest ([embedding.md](embedding.md#component-limits)).
 
