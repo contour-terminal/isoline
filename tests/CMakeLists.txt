@@ -936,6 +936,19 @@ if(Python3_Interpreter_FOUND)
     add_test(NAME fuzz-build-kinds-table
              COMMAND "${Python3_EXECUTABLE}" -I "${PROJECT_SOURCE_DIR}/scripts/build-kinds_test.py")
     set_tests_properties(fuzz-targets-table fuzz-build-kinds-table PROPERTIES LABELS lint)
+    # The dictionaries the table's rows name are what the readers' own tables say.
+    add_test(NAME fuzz-dictionaries-current
+             COMMAND "${Python3_EXECUTABLE}" -I "${PROJECT_SOURCE_DIR}/scripts/make-fuzz-dictionaries.py" --check)
+    add_test(NAME make-fuzz-dictionaries-selftest
+             COMMAND "${Python3_EXECUTABLE}" -I "${PROJECT_SOURCE_DIR}/scripts/make-fuzz-dictionaries_test.py")
+    set_tests_properties(fuzz-dictionaries-current make-fuzz-dictionaries-selftest PROPERTIES LABELS lint)
+    # OSS-Fuzz's build of them (docs/fuzzing.md, "OSS-Fuzz"): each row's fuzzer, options and seed corpus.
+    add_test(NAME oss-fuzz-selftest
+             COMMAND "${Python3_EXECUTABLE}" -I "${PROJECT_SOURCE_DIR}/scripts/oss-fuzz_test.py")
+    # The libFuzzer that CI's build of that mode links, in place of the one of OSS-Fuzz's images.
+    add_test(NAME oss-fuzz-engine-selftest
+             COMMAND "${Python3_EXECUTABLE}" -I "${PROJECT_SOURCE_DIR}/scripts/oss-fuzz-engine_test.py")
+    set_tests_properties(oss-fuzz-selftest oss-fuzz-engine-selftest PROPERTIES LABELS lint TIMEOUT 120)
     # The fuzz campaign driver (P15a D3-D5; docs/fuzzing.md, "A milestone's campaign"): D4's arithmetic, the hour
     # credit, the findings, the matrix, and the crash custody against a fake fuzzer that prints a marker.
     add_test(NAME fuzz-campaign-selftest
@@ -1121,6 +1134,10 @@ add_test(NAME core-cpp-choice-selftest
                  "-DGENERATOR=${CMAKE_GENERATOR}" "-DMAKE_PROGRAM=${CMAKE_MAKE_PROGRAM}"
                  -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/core-cpp-choice_test.cmake")
 set_tests_properties(core-cpp-choice-selftest PROPERTIES LABELS lint TIMEOUT 300)
+# The OSS-Fuzz build mode's decisions (cmake/IsolineOssFuzz.cmake): the engine, the sanitizer, the refused switches.
+add_test(NAME oss-fuzz-options-selftest
+         COMMAND "${CMAKE_COMMAND}" -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/oss-fuzz_test.cmake")
+set_tests_properties(oss-fuzz-options-selftest PROPERTIES LABELS lint TIMEOUT 60)
 # How many links a build runs at once (cmake/IsolineLinkPool.cmake).
 add_test(NAME link-pool-selftest
          COMMAND "${CMAKE_COMMAND}" "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/link-pool"

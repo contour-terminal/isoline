@@ -17,7 +17,8 @@ Every tool is a set of lock rows, so pinning another one is adding rows, not cod
   <tool>.members.<platform>     optional: the archive members to extract, space-separated templates of
                                 {version}; without it the whole archive is. A tarball is then read as one
                                 stream that stops once every member is out, so of LLVM's ~2 GB release
-                                only bin/llvm-mc reaches the disk.
+                                only bin/llvm-mc reaches the disk. A member that ends in `/` is a directory:
+                                every file under it, which a tarball must hold in one run (git archive's do).
 The platform `any` names data that is the same on every host (libunicode's Unicode data): a tool with rows
 for `any` uses them on every platform it has no rows of its own for, and on a host no platform name fits.
 
@@ -294,34 +295,59 @@ def extract(archive, destination):
 
 
 def extractMembers(archive, destination, members):
-    """Extracts only the named members of archive into destination, each a regular file. A tarball is read
-    as one stream, which stops once every member is out; a zip is read by name. Fails naming any member
-    the archive does not hold, or holds as anything but a regular file."""
+    """Extracts only the named members of archive into destination, each a regular file, or a directory (its
+    name ends in `/`) of regular files. A tarball is read as one stream, which stops once every member is
+    out: a directory is when the entries under it end. A zip is read by name. Fails naming any member the
+    archive does not hold, or holds as anything but a regular file."""
     destination.mkdir(parents=True, exist_ok=True)
     root = destination.resolve()
     for member in members:
         if not (root / member).resolve().is_relative_to(root):
             raise SystemExit(f"{archive}: member {member!r} escapes the extraction directory")
     remaining = set(members)
+    directories = tuple(member for member in members if member.endswith("/"))
+
+    def wantedBy(name):
+        """The member that the archive's entry name is, or is under; none for an entry not wanted."""
+        if name in remaining:
+            return name
+        return next((directory for directory in directories if name.startswith(directory)), None)
+
     if archive.name.endswith(".zip"):
         with zipfile.ZipFile(archive) as bundle:
-            for member in sorted(remaining & set(bundle.namelist())):
-                bundle.extract(member, root)
-                remaining.discard(member)
+            for name in bundle.namelist():
+                owner = wantedBy(name)
+                if owner is None or name.endswith("/"):
+                    continue
+                bundle.extract(name, root)
+                remaining.discard(owner)
     else:
         with tarfile.open(archive, "r|*") as bundle:
+            opened = None  # The directory whose entries are being read.
             for member in bundle:
-                if member.name not in remaining:
+                owner = wantedBy(member.name)
+                if opened not in (None, owner):
+                    remaining.discard(opened)
+                    opened = None
+                    if not remaining:
+                        break
+                if owner is None or (owner in directories and member.isdir()):
                     continue
+                if not (root / member.name).resolve().is_relative_to(root):
+                    raise SystemExit(f"{archive}: member {member.name!r} escapes the extraction directory")
                 if not member.isreg():
                     raise SystemExit(f"{archive}: member {member.name!r} is not a regular file")
                 if hasattr(tarfile, "data_filter"):
                     bundle.extract(member, root, filter="data")
                 else:
                     bundle.extract(member, root)
-                remaining.discard(member.name)
+                if owner in directories:
+                    opened = owner
+                    continue
+                remaining.discard(owner)
                 if not remaining:
                     break
+            remaining.discard(opened)
     if remaining:
         raise SystemExit(f"{archive}: no member {', '.join(sorted(remaining))}")
 

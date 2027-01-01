@@ -24,9 +24,10 @@ set(isolineObjectCorpus "${CMAKE_BINARY_DIR}/fuzz/object-corpus")
 if(ISOLINE_FUZZING)
     # libFuzzer's custom mutator, which only a libFuzzer build has the hooks for.
     target_sources(isoline_object_fuzzer PRIVATE ObjectFuzzerMutator.cpp)
-    # What make-object-corpus.py runs: the seed writer, and the spec runner whose objects it adds.
+    # What make-object-corpus.py runs: the seed writer, and the spec runner whose objects it adds. An OSS-Fuzz build
+    # takes the seed writer's alone (scripts/oss-fuzz.py).
     add_dependencies(isoline_object_fuzzer isoline-object-seeds)
-    if(TARGET isoline_spec_runner)
+    if(TARGET isoline_spec_runner AND NOT ISOLINE_OSS_FUZZ)
         add_dependencies(isoline_object_fuzzer isoline_spec_runner)
     endif()
     # The smoke run: a minute from the seeds and the committed findings, which must end with exit status 0. It

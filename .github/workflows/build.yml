@@ -1481,6 +1481,72 @@ jobs:
       # docs/ci.md, "Twice the slowest": a run took 57 minutes, and on #448 a cold cache's build 28 of them.
       timeout-minutes: 120
 
+  # The fuzz targets as OSS-Fuzz builds and starts them (docs/fuzzing.md, "OSS-Fuzz"), without its images: its compiler
+  # flags (infra/base-images/base-clang and base-builder's Dockerfiles, read on 2026-12-31) and libFuzzer, through the
+  # script its build.sh calls. The libFuzzer is built first, and tried on a trivial fuzzer (scripts/oss-fuzz-engine.py):
+  # apt.llvm.org's needs libstdc++, where OSS-Fuzz's Clang has one for libc++. Then $OUT is held to the fuzz-target
+  # table, and each fuzzer started as OSS-Fuzz starts it.
+  linux-clang-oss-fuzz:
+    name: Linux Clang (OSS-Fuzz build, ${{ matrix.sanitizer.name }})
+    needs: plan
+    if: contains(fromJSON(needs.plan.outputs.groups), 'fuzz-smoke')
+    runs-on: ubuntu-24.04
+    # docs/ci.md, "Twice the slowest": undefined took 42 minutes (run 53045938499), address 40 (run
+    # 53056964345).
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        sanitizer:
+          - name: address
+            flags: -fsanitize=address -fsanitize-address-use-after-scope
+          - name: undefined
+            flags: >-
+              -fsanitize=array-bounds,bool,builtin,enum,function,integer-divide-by-zero,null,object-size,return,returns-nonnull-attribute,shift,signed-integer-overflow,unsigned-integer-overflow,unreachable,vla-bound,vptr
+              -fno-sanitize-recover=array-bounds,bool,builtin,enum,function,integer-divide-by-zero,null,object-size,return,returns-nonnull-attribute,shift,signed-integer-overflow,unreachable,vla-bound,vptr
+    env:
+      SANITIZER: ${{ matrix.sanitizer.name }}
+      # OSS-Fuzz's own: an unsigned overflow is a coverage signal, not a finding.
+      UBSAN_OPTIONS: silence_unsigned_overflow=1:print_stacktrace=1
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: ./.github/actions/unicode-data
+      - name: Install LLVM ${{ env.LLVM_VERSION }}, its libc++ and Ninja
+        uses: ./.github/actions/install-llvm
+        # Three bounded attempts of a normally 30- to 53-second install (the action's).
+        timeout-minutes: 8
+        with:
+          version: ${{ env.LLVM_VERSION }}
+          packages: libc++-${{ env.LLVM_VERSION }}-dev libc++abi-${{ env.LLVM_VERSION }}-dev ninja-build
+      - name: Build as OSS-Fuzz does
+        env:
+          SANITIZER_FLAGS: ${{ matrix.sanitizer.flags }}
+        run: |
+          set -euo pipefail
+          export CC="clang-$LLVM_VERSION" CXX="clang++-$LLVM_VERSION"
+          export WORK="$PWD/out/oss-fuzz/work" OUT="$PWD/out/oss-fuzz/out"
+          export LIB_FUZZING_ENGINE="$WORK/libFuzzingEngine.a"
+          export CFLAGS="-O1 -fno-omit-frame-pointer -gline-tables-only -DFUZZING_BUILD_MODE_UNSAFE_FOR_PRODUCTION $SANITIZER_FLAGS -fsanitize=fuzzer-no-link"
+          export CXXFLAGS="$CFLAGS -stdlib=libc++"
+          mkdir -p "$WORK" "$OUT"
+          AR="llvm-ar-$LLVM_VERSION" NM="llvm-nm-$LLVM_VERSION" OBJCOPY="llvm-objcopy-$LLVM_VERSION" \
+            python3 -I scripts/oss-fuzz-engine.py --output "$LIB_FUZZING_ENGINE"
+          scripts/hosted-build.sh scripts/oss-fuzz-build.sh
+          du -sh "$WORK" "$OUT"
+      - name: Hold $OUT to the fuzz-target table
+        run: python3 -I scripts/oss-fuzz.py check --out out/oss-fuzz/out --sanitizer "$SANITIZER"
+      - name: Run each fuzzer on its seed corpus
+        run: |
+          python3 -I scripts/oss-fuzz.py smoke --out out/oss-fuzz/out --sanitizer "$SANITIZER" --seconds 10 \
+            --findings out/oss-fuzz/findings
+      - name: Upload the findings
+        if: ${{ failure() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: oss-fuzz-findings-${{ matrix.sanitizer.name }}-${{ github.run_attempt }}
+          path: out/oss-fuzz/findings/
+          if-no-files-found: ignore
+
   # The AVX-512 tiers of the shared bulk kernels (runtime/SharedCopyX86_64Tiers.cpp) under Intel SDE, which
   # emulates them on a runner without AVX-512: whether a hosted runner has it is luck, and a case of a tier the
   # host lacks SKIPs. Sapphire Rapids (-spr) has AVX-512 and AVX-VNNI, so zmm keeps the clock and the host tier is
@@ -3003,7 +3069,7 @@ jobs:
     needs: [plan, linux-clang-asan-result, linux-shadow-stack, linux-clang-tsan, linux-gcc-result, linux-gcc-cxx26,
             linux-gcc-s390x-qemu, linux-clang-coverage, linux-clang-libcxx-hardened, linux-clang-release-perf-arm64,
             linux-clang-differential, linux-encoding-oracle, linux-avx512-sde, x86-simd-tiers-sde,
-            linux-clang-fuzz-smoke, linux-arm64-qemu-smoke, macos-clang-result, macos-hardened-jit, macos-x86_64-compile,
+            linux-clang-fuzz-smoke, linux-clang-oss-fuzz, linux-arm64-qemu-smoke, macos-clang-result, macos-hardened-jit, macos-x86_64-compile,
             linux-arm64-clang, freebsd-x86, freebsd-arm64, windows-msvc-result, linux-clang-modules, linux-gcc-modules,
             windows-msvc-modules, windows-cfg-cet, windows-arm64-compile, clang-format, vendor-check, extension-guests,
             benchmark-guests]

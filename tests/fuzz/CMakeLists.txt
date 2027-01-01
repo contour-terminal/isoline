@@ -220,8 +220,7 @@ if(ISOLINE_FUZZING)
     set(isolineFuzzLibFuzzer 1)
     # A target for the test alone, which raises a stop signal from inside an input (testing/StopProbeFuzzer.cpp).
     add_executable(isoline_fuzz_stop_probe testing/StopProbeFuzzer.cpp LibFuzzerMain.cpp)
-    target_compile_options(isoline_fuzz_stop_probe PRIVATE -fsanitize=fuzzer)
-    target_link_options(isoline_fuzz_stop_probe PRIVATE -fsanitize=fuzzer)
+    isoline_link_fuzzing_engine(isoline_fuzz_stop_probe)
     target_link_libraries(isoline_fuzz_stop_probe PRIVATE isoline_fuzz)
     isoline_apply_target_policy(isoline_fuzz_stop_probe TEST)
     list(APPEND isolineFuzzToolTargets isoline_fuzz_stop_probe)
@@ -254,3 +253,8 @@ include(WitFuzzers.cmake)
 
 # The fuzz targets of the debug information, which share them too (DebugFuzzers.cmake).
 include(DebugFuzzers.cmake)
+
+# The one target of an OSS-Fuzz build (OssFuzz.cmake).
+if(ISOLINE_OSS_FUZZ)
+    include(OssFuzz.cmake)
+endif()

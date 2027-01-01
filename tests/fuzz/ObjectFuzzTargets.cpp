@@ -256,12 +256,15 @@ namespace
         return section.id == static_cast<uint8_t>(object::SectionId::ModuleHash);
     }
 
-    /// Mutates @p bytes in place, which may grow by @p room.
+    /// Mutates @p bytes in place, which may grow by @p room. No bytes without room to grow stay as they are:
+    /// libFuzzer's mutator aborts on a buffer of none.
     void mutateBuffer(std::vector<std::byte>& bytes, std::size_t room, ByteMutator mutate)
     {
         auto const size = bytes.size();
         auto const capacity = size + room;
-        bytes.resize(std::max<std::size_t>(capacity, 1));
+        if (capacity == 0)
+            return;
+        bytes.resize(capacity);
         auto const mutated = mutate(reinterpret_cast<std::uint8_t*>(bytes.data()), size, capacity);
         bytes.resize(std::min(mutated, capacity));
     }
@@ -284,9 +287,10 @@ namespace
     /// byte-level mutation breaks first, still reads and the mutation reaches the section's decoder.
     /// @param payload The payload's bytes.
     /// @param room How many bytes the payload may grow by.
-    /// @param seed Chooses the section.
+    /// @param seed Chooses the section, of those with a byte to mutate or room for one.
     /// @param mutate What mutates the bytes.
-    /// @return The new payload; @p payload mutated whole as bytes when its framing does not read.
+    /// @return The new payload; @p payload mutated whole as bytes when its framing does not read or none of
+    ///         its sections can be mutated.
     [[nodiscard]] std::vector<std::byte> mutatedPayload(std::span<std::byte const> payload,
                                                         std::size_t room,
                                                         unsigned seed,
@@ -296,7 +300,7 @@ namespace
         auto candidates = std::vector<FramedSection*> {};
         if (sections)
             for (auto& section: *sections)
-                if (!isModuleHash(section))
+                if (!isModuleHash(section) && section.body.size() + room > 0)
                     candidates.push_back(&section);
         if (candidates.empty())
         {

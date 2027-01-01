@@ -5,8 +5,10 @@
 #include <array>
 #include <cstddef>
 #include <filesystem>
+#include <format>
 #include <fstream>
 #include <iterator>
+#include <optional>
 #include <ranges>
 #include <sstream>
 #include <string>
@@ -15,6 +17,7 @@
 
 #include "FuzzRowOptions.hpp"
 #include "FuzzTargets.hpp"
+#include "ThreadsLanes.hpp"
 
 using namespace isoline;
 using fuzz::FeatureSetName;
@@ -275,4 +278,55 @@ TEST_CASE("FuzzRowOptions.rowRunsTheParticipantsItNames")
     auto const every = parse({ "-isoline_participants=every" });
     REQUIRE(every);
     CHECK_FALSE(fuzz::selectionFor(*every, fuzz::EngineSet::Explicit).participants);
+}
+
+TEST_CASE("FuzzRowOptions.threadsLaneFromFlagOrEnvironment")
+{
+    using isoline::fuzz::selectThreadsLanes;
+    using isoline::fuzz::ThreadsLanes;
+    using Flags = std::vector<std::string_view>;
+    CHECK(selectThreadsLanes({}, std::nullopt).value().size() == ThreadsLanes.size());
+    CHECK(selectThreadsLanes({}, "").value().size() == ThreadsLanes.size());
+    for (auto const& row: ThreadsLanes)
+    {
+        CAPTURE(row.name);
+        auto const flag = std::format("-isoline_lane={}", row.name);
+        auto const expected = std::vector { &row };
+        CHECK(selectThreadsLanes({}, row.name).value() == expected);
+        CHECK(selectThreadsLanes(Flags { flag }, std::nullopt).value() == expected);
+        CHECK(selectThreadsLanes(Flags { flag }, "").value() == expected);
+        CHECK(selectThreadsLanes(Flags { flag }, row.name).value() == expected);
+    }
+}
+
+TEST_CASE("FuzzRowOptions.threadsLaneRefusals")
+{
+    // The flags, ISOLINE_FUZZ_LANE, and what the refusal names.
+    struct Refusal
+    {
+        std::vector<std::string_view> flags;
+        std::optional<std::string_view> environment;
+        std::string_view named;
+    };
+    for (auto const& row: std::to_array<Refusal>({
+             { .flags = {}, .environment = "production", .named = "ISOLINE_FUZZ_LANE" },
+             { .flags = { "-isoline_lane=production" },
+               .environment = std::nullopt,
+               .named = "'production'" },
+             { .flags = { "-isoline_lane=" }, .environment = std::nullopt, .named = "-isoline_lane" },
+             { .flags = { "-isoline_lane" }, .environment = std::nullopt, .named = "-isoline_lane" },
+             { .flags = { "-isoline_participants=every" },
+               .environment = std::nullopt,
+               .named = "-isoline_participants" },
+             { .flags = { "-isoline_lane=t1", "-isoline_lane=t1" },
+               .environment = std::nullopt,
+               .named = "twice" },
+             { .flags = { "-isoline_lane=t1" }, .environment = "t2", .named = "different lanes" },
+         }))
+    {
+        CAPTURE(row.flags, row.named);
+        auto const lanes = isoline::fuzz::selectThreadsLanes(row.flags, row.environment);
+        REQUIRE_FALSE(lanes.has_value());
+        CHECK(lanes.error().contains(row.named));
+    }
 }

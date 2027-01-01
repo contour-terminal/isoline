@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // isoline_threads_fuzzer: generates a threads program from each input (ThreadsGenerator.hpp) and runs it on
-// every engine of the build in every threads lane (ThreadsLanes.hpp), or the one a non-empty
-// ISOLINE_FUZZ_LANE names (t1, t2, t2s), and reports the first divergence as a finding. Where
+// every engine of the build in every threads lane (ThreadsLanes.hpp), or the one its row's -isoline_lane= or
+// a non-empty ISOLINE_FUZZ_LANE names (t1, t2, t2s), and reports the first divergence as a finding. Where
 // ISOLINE_WASMTIME names Wasmtime, T2s compares it too; where ISOLINE_WASMTIME_THREADS_RUNNER names
 // wasmtime-threads-runner, T2. Every engine's run has EngineGuard, and Wasmtime's ThreadsWasmtimeTimeout and
 // ThreadsWasmtimeBackstop: a hang is a divergence naming the engine that hung, not libFuzzer's anonymous
@@ -21,6 +21,7 @@
 #include <string>
 #include <string_view>
 #include <tuple>
+#include <utility>
 #include <vector>
 
 #include "FuzzTargets.hpp"
@@ -91,16 +92,13 @@ void printReruns()
     std::println(stderr, "stat::threads_engine_reruns: {}", configuration.tally.reruns.load());
 }
 
-std::expected<void, std::string> initialize(std::span<std::string_view const> /*rowFlags*/)
+std::expected<void, std::string> initialize(std::span<std::string_view const> rowFlags)
 {
     auto const environment = core::LiveEnvironment {};
-    auto const name = environment.get("ISOLINE_FUZZ_LANE");
-    for (auto const& row: isoline::fuzz::ThreadsLanes)
-        if (!name || name->empty() || *name == row.name)
-            configuration.lanes.push_back(&row);
-    if (configuration.lanes.empty())
-        return std::unexpected { std::format(
-            "ISOLINE_FUZZ_LANE names no threads lane: '{}'; it takes t1, t2 or t2s", *name) };
+    auto lanes = isoline::fuzz::selectThreadsLanes(rowFlags, environment.get("ISOLINE_FUZZ_LANE"));
+    if (!lanes)
+        return std::unexpected { std::move(lanes.error()) };
+    configuration.lanes = std::move(*lanes);
     auto const wasmtime = environment.get("ISOLINE_WASMTIME");
     auto const runner = environment.get(isoline::differential::WasmtimeThreadsRunnerVariable);
     if ((wasmtime && !wasmtime->empty()) || (runner && !runner->empty()))
@@ -161,7 +159,7 @@ std::expected<void, std::string> run(std::span<std::byte const> input)
 
 isoline::fuzz::FuzzerEntry const isoline::fuzz::thisFuzzer {
     .tool = isoline::fuzz::FuzzTool::ThreadsFuzzer,
-    .rowFlags = isoline::fuzz::RowFlagUse::Refused,
+    .rowFlags = isoline::fuzz::RowFlagUse::Read,
     .initialize = &initialize,
     .run = &run,
 };

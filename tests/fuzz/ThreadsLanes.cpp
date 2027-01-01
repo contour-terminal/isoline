@@ -10,9 +10,11 @@
 #include <span>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <variant>
 #include <vector>
 
+#include "FuzzRowOptions.hpp"
 #include <isoline/runtime/AtomicTrapOrder.hpp>
 
 namespace isoline::fuzz
@@ -205,6 +207,42 @@ std::expected<void, differential::Divergence> runThreadsProgram(
             return std::unexpected { std::move(*divergence) };
     }
     return {};
+}
+
+std::expected<std::vector<ThreadsLaneRow const*>, std::string> selectThreadsLanes(
+    std::span<std::string_view const> rowFlags, std::optional<std::string_view> environment)
+{
+    constexpr auto Flag = FuzzRowFlags[std::to_underlying(FuzzRowFlag::Lane)].spelling;
+    auto fromFlag = std::optional<std::string_view> {};
+    for (auto const argument: rowFlags)
+    {
+        auto const equals = argument.find('=');
+        if (equals == std::string_view::npos || argument.substr(0, equals) != Flag)
+            return std::unexpected { std::format(
+                "'{}' is no row flag of the threads target; it takes {}=<lane>", argument, Flag) };
+        if (fromFlag)
+            return std::unexpected { std::format("{} is given twice", Flag) };
+        fromFlag = argument.substr(equals + 1);
+    }
+    auto const fromEnvironment = environment.value_or(std::string_view {});
+    if (fromFlag && !fromEnvironment.empty() && *fromFlag != fromEnvironment)
+        return std::unexpected { std::format(
+            "{} and ISOLINE_FUZZ_LANE name different lanes; give one, or the same in both", Flag) };
+    auto lanes = std::vector<ThreadsLaneRow const*> {};
+    if (!fromFlag && fromEnvironment.empty())
+    {
+        for (auto const& row: ThreadsLanes)
+            lanes.push_back(&row);
+        return lanes;
+    }
+    auto const name = fromFlag.value_or(fromEnvironment);
+    auto const lane = threadsLaneNamed(name);
+    if (!lane)
+        return std::unexpected { std::format("{} names no threads lane: '{}'; it takes t1, t2 or t2s",
+                                             fromFlag ? Flag : std::string_view { "ISOLINE_FUZZ_LANE" },
+                                             name) };
+    lanes.push_back(&ThreadsLanes[std::to_underlying(*lane)]);
+    return lanes;
 }
 
 std::expected<void, differential::Divergence> runThreadsLane(DifferentialInput const& input,
