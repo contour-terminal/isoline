@@ -57,6 +57,9 @@ if(PROJECT_IS_TOP_LEVEL)
     # as the launcher: an embedder's pools are its own.
     include(IsolineLinkPool)
     isoline_apply_link_pool()
+    # And the pool of the few compiles that take several times the others' memory.
+    include(IsolineCompilePool)
+    isoline_apply_compile_pool()
 endif()
 
 include(IsolineOptions)

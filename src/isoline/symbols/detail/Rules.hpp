@@ -15,6 +15,7 @@
 #include <variant>
 #include <vector>
 
+#include <isoline/symbols/SymbolSource.hpp>
 #include <isoline/symbols/detail/TypePattern.hpp>
 
 namespace isoline::symbols::detail
@@ -188,6 +189,9 @@ struct ItemsKind
     std::optional<Path> end {};          ///< A pointer behind the last; instead of `size`.
     std::optional<TextEncoding> text {}; ///< Set where they are the characters of a text.
     TextEnd textEnd = TextEnd::Size;     ///< Where that text ends.
+    std::string element {};              ///< The name of the elements' type, which may hold `$N`; or empty
+                                         ///< for what `data` points to.
+    std::optional<Operand> capacity {};  ///< How many there is room for; not of elements without bytes.
 };
 
 /// What the nodes of a list and of a tree have in common.
@@ -287,11 +291,25 @@ struct VariantRule
     uint32_t line = 0;                             ///< Where it is in its file.
 };
 
+/// One row of LanguageTable: a language and how a rule writes it.
+struct LanguageRow
+{
+    SourceLanguage language; ///< The language this row describes.
+    std::string_view text;   ///< How it is written.
+};
+
+/// The languages that a rule may be for.
+inline constexpr auto LanguageTable = std::to_array<LanguageRow>({
+    { .language = SourceLanguage::C, .text = "c" },
+    { .language = SourceLanguage::Rust, .text = "rust" },
+});
+
 /// How values of some types are shown.
 struct Rule
 {
-    std::vector<TypePattern> types {};    ///< Which types.
-    std::optional<Summary> summary {};    ///< The value's text; else the kind's.
+    std::vector<TypePattern> types {};         ///< Which types.
+    std::optional<SourceLanguage> language {}; ///< Of types in this language alone; nothing for any.
+    std::optional<Summary> summary {};         ///< The value's text; else the kind's.
     std::vector<VariantRule> variants {}; ///< The first that fits is taken; if none does, the raw view is.
     uint32_t line = 0;                    ///< Where it is in its file.
 };
@@ -312,8 +330,9 @@ class RuleSet
 
     /// Finds the rule for a type.
     /// @param name The type's name, as ITypedValue::plainTypeName() gives it.
+    /// @param language The language that the type was written in.
     /// @return The most exact one; nothing if there is none.
-    [[nodiscard]] std::optional<Match> find(std::string_view name) const;
+    [[nodiscard]] std::optional<Match> find(std::string_view name, SourceLanguage language) const;
 
     /// How many rules it has.
     [[nodiscard]] std::size_t size() const noexcept { return _rules.size(); }

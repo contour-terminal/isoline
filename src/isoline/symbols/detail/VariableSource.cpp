@@ -48,15 +48,19 @@ VariableSource::VariableSource(dwarf::DebugInfo const& info,
                                VariableBudgets const& budgets,
                                std::function<std::optional<std::string>(uint64_t)> functionName,
                                Formatters formatters,
-                               AskAllUnits allUnits):
+                               AskAllUnits allUnits,
+                               AskForTypes allTypes,
+                               AskForScope scopeOfType):
     _info { &info },
     _formatters { std::move(formatters) },
     _names { limits },
+    _completeTypes { info, _names, std::move(allTypes), std::move(scopeOfType) },
     _budgets { budgets },
     _lists { info.counters(), budgets.locations },
     _functionName { std::move(functionName) },
     _allUnits { std::move(allUnits) }
 {
+    trim(limits.keptBytes);
 }
 
 std::optional<FrameView> VariableSource::viewOf(LogicalFrame const& frame) const
@@ -108,10 +112,10 @@ std::optional<FrameView> VariableSource::viewOf(LogicalFrame const& frame, Frame
     return view;
 }
 
-std::shared_ptr<ValueContext const> VariableSource::contextOf(IGuest& guest)
+std::shared_ptr<ValueContext const> VariableSource::contextOf(IGuest& guest, uint64_t toComplete)
 {
     return std::make_shared<ValueContext const>(ValueContext {
-        .types = Types { _names },
+        .types = Types { _names, &_completeTypes, toComplete },
         .guest = guest,
         .functionName = _functionName,
     });
@@ -157,20 +161,22 @@ Lookup VariableSource::lookup(LogicalFrame const& frame,
     auto const view = viewOf(frame, std::move(standing));
     if (!view.has_value())
         return uncertain(std::nullopt, "nothing is known of the variables here");
-    auto const context = contextOf(guest);
+    auto const context = contextOf(guest, std::min(_budgets.lookup, Types::BytesToComplete));
     auto const formats = std::make_shared<FormatContext>(_formatters);
     auto reader = VariableReader { context, _lists, view, formats };
     auto const wanted = QualifiedName { name };
 
-    auto const outside = [&](dwarf::Entry const& entry) {
-        return VariableReader { context, _lists, {}, formats }.valueOf(entry);
+    auto const outside = [&](dwarf::Entry const& entry, Origin origin) {
+        return VariableReader { context, _lists, {}, formats }.valueOf(entry, origin);
     };
-    auto const sources =
-        NameSources { .names = _names,
-                      .info = *_info,
-                      .budget = _budgets.lookup,
-                      .allUnits = &_allUnits,
-                      .addressOf = [&](dwarf::Entry const& entry) { return outside(entry).address(); } };
+    auto const sources = NameSources { .names = _names,
+                                       .info = *_info,
+                                       .completeTypes = _completeTypes,
+                                       .budget = _budgets.lookup,
+                                       .allUnits = &_allUnits,
+                                       .addressOf = [&](dwarf::Entry const& entry) {
+                                           return outside(entry, Origin::OfTheUnit).address();
+                                       } };
     auto answer = findName(sources, *view, wanted);
     auto const finished = [&](std::optional<Value> value) {
         return answer.doubt.empty() ? Lookup { .value = std::move(value) }
@@ -181,11 +187,11 @@ Lookup VariableSource::lookup(LogicalFrame const& frame,
     auto const& meaning = *answer.meaning;
     switch (meaning.kind)
     {
-        case Meaning::Kind::OfTheFrame: return finished(reader.valueOf(meaning.entry));
+        case Meaning::Kind::OfTheFrame: return finished(reader.valueOf(meaning.entry, meaning.origin));
         case Meaning::Kind::OfAnotherFrame: return finished(reader.withoutValue(meaning.entry));
-        case Meaning::Kind::Outside: return finished(outside(meaning.entry));
+        case Meaning::Kind::Outside: return finished(outside(meaning.entry, meaning.origin));
         case Meaning::Kind::Enumerator:
-            return finished(reader.enumeratorOf(meaning.entry, *meaning.enumeration));
+            return finished(reader.enumeratorOf(meaning.entry, { *meaning.enumeration, meaning.origin }));
         case Meaning::Kind::Member:
         case Meaning::Kind::NoValue: break;
     }

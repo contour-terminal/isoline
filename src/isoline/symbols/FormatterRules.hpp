@@ -48,7 +48,10 @@ struct RuleError
 /// **Which rule.** `type` is a pattern, or an array of them, for the name of a type without typedefs,
 /// `const`, `struct` and inline namespaces, but with all template arguments. `*` stands for any one argument,
 /// `**` at the end for any number of further ones, also none; `char[*]` is an array of any size,
-/// and `*[*]` one of any elements, which may be arrays: of `int[2][3]` there are two of `int[3]`. Of several
+/// and `*[*]` one of any elements, which may be arrays: of `int[2][3]` there are two of `int[3]`. Rust's
+/// `&str`, `&mut str`, `&[*]` and `&mut [*]` are structures with a pointer and a length, for which there may
+/// be rules, but none for a plain reference or pointer; `[*]` is a slice within `alloc::boxed::Box<[*], **>`.
+/// With `language`, `c` (which C++ is, too) or `rust`, a rule is for types in that language alone. Of several
 /// rules the one of the more important source is taken (Formatters), then the one whose pattern has more
 /// names in it (`A<B<*, *>>` before `A<*>`), then with fewer `**`, then with fewer `*`, then the later one.
 /// Its first variant whose members all exist and whose conditions hold says what is shown; if there is none,
@@ -73,6 +76,12 @@ struct RuleError
 /// **Kinds**, one a variant:
 /// - `items`: `data`, a pointer or an array, with `size`, or with `end`, a pointer; or `array`, all of one.
 ///   `text` (`utf8`, `utf16` or `utf32`) makes it a text, with `"textEnd": "zero"` up to its first zero.
+///   With `data` there may be `element`, the name of the elements' type, which may hold `$N`: for a buffer
+///   of plain bytes, or whose pointer has another type. It is one of the template arguments of the value's
+///   type, or a type of the program, and where nothing describes it the rule does not fit. A type within a
+///   function is meant only by values whose type is made in that function, too; so it is for `node`. And
+///   `capacity`, how many elements there is room for: with more the value is damaged, but for elements of 0
+///   bytes, which need no room.
 /// - `list`: `first` and `next`, pointers; `node`, the name of the nodes' type, which may hold `$N`; `value`,
 ///   from a node. Optional are `size`; `end`, a member whose address ends the list; `previous`, a node's
 ///   pointer back; and `key` and `mapped`, from the value.
@@ -92,9 +101,9 @@ struct RuleError
 /// in a rule and in a variant.
 ///
 /// **What cannot be described** in this version of the format: a list whose pointers lead to a member within
-/// the next node instead of to its start; a size with a flag in one of its bits; elements in a buffer of
-/// plain bytes; a ring buffer. Such a rule would read the wrong bytes: write none, or one without variants.
-/// Later keys for these leave the version at 1. No rule applies to a program compiled with
+/// the next node instead of to its start; a size with a flag in one of its bits; a ring buffer. Such a rule
+/// would read the wrong bytes: write none, or one without variants. Later keys for these leave the version
+/// at 1. No rule applies to a program compiled with
 /// `-gsimple-template-names`, whose types are named without their arguments.
 class FormatterRules
 {
@@ -107,8 +116,9 @@ class FormatterRules
     /// @return The rules, or the first thing that is wrong with them.
     [[nodiscard]] static std::expected<FormatterRules, RuleError> read(std::string_view json);
 
-    /// The rules for the C++ standard library (libc++) of the wasi-sdk that Isoline is tested with. With
-    /// another library, or another version whose types differ, values are shown as the language has them.
+    /// The rules for the C++ standard library (libc++) of the wasi-sdk that Isoline is tested with, and for
+    /// strings, vectors, slices, cells and counted pointers of Rust's. With another library, or another
+    /// version whose types differ, values are shown as the language has them.
     /// @return The rules.
     [[nodiscard]] static FormatterRules const& builtIn();
 

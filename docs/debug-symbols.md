@@ -324,14 +324,17 @@ it the answer is `TextTooLarge`.
 
 A type of a program or a library is shown by its members, unless a rule says otherwise. Rules are data, never code: a
 file of JSON, which `FormatterRules::read()` reads. `SymbolOptions::formatters` takes those of the person who debugs and
-those of the embedder. They come before the built-in ones, which are for the C++ library (libc++) of wasi-sdk 34:
+those of the embedder. They come before the built-in ones. Those are for the C++ library (libc++) of wasi-sdk 34:
 strings, views, spans, arrays, all sequences, maps and sets, `pair`, `tuple`, `optional`, `variant`, `expected`, the smart
-pointers and the adapters. `FormatterRules::builtInText()` gives their file, which has an example of every kind. With
+pointers and the adapters. And for the library of Rust, as rustc 1.99.1 lays it out: `String`, `&str`, `Box<str>`, slices,
+`Vec`, `Rc`, `Arc`, `Cell` and `RefCell`. `FormatterRules::builtInText()` gives their file, which has an example of every kind. With
 `BuiltInRules::Ignored` in the options they do not count: for another library whose types have the same names.
 
 A rule names a type by a pattern, in which `*` stands for a template argument and `$1` for what the first `*` was. Its
 first variant whose members exist and whose conditions hold is taken. `when` tells variants apart; `valid` is what must be
-true of a sound value, or the value is shown as damaged. There are seven kinds of variants. In each example the comment
+true of a sound value, or the value is shown as damaged. With `"language": "rust"`, or `"c"` for C and C++, a rule is for
+types in that language alone. The pattern for a slice of Rust is `&[*]`, and for a text `&str`: they look like references,
+but are structures. There are seven kinds of variants. In each example the comment
 is the type:
 
 **`items`**: elements that lie one behind the other. With `"text": "utf8"` they are the characters of a text.
@@ -344,6 +347,11 @@ constexpr auto Items = std::string_view { R"({ "version": 1, "rules": [
     "variants": [ { "valid": "used_ <= room_",
                     "items": { "data": "data_", "size": "used_" } } ] } ] })" };
 ```
+
+Where the pointer has another type than the elements, `element` names theirs, such as `"$1"`: one of the template
+arguments, or a type of the program. If nothing describes it, the rule does not fit. With `"capacity"`, how many there is
+room for, a greater size is one of a damaged value. A `Vec` of Rust has a buffer of bytes and needs both: see its rule in
+`FormatterRules::builtInText()`.
 
 **`list`**: nodes that lead from one to the next, up to a null pointer.
 
@@ -437,7 +445,7 @@ segments: 1 rule
 fields: 1 rule
 choice: 1 rule
 adapter: 1 rule
-line 3, column 49: unknown key `length` in `items`: expected one of `data`, `array`, `size`, `end`, `text`, `textEnd`
+line 3, column 49: unknown key `length` in `items`: expected one of `data`, `array`, `size`, `end`, `text`, `textEnd`, `element`, `capacity`
 ```
 
 Where a rule is right as JSON but does not fit the type, the value is shown by its members, and `Value::explanation()`
@@ -493,9 +501,41 @@ says what became of each variant. `isoline/symbols/FormatterRules.hpp` describes
   what `using enum E;` and `using E::Off;` bring; the statics of a class in a friend that is defined within the class; and
   constants and enumerations that the source file does not use. Write the whole name there, `E::Off` or `Class::count`.
 - **A class that is described in another file.** Clang describes a class with virtual functions only in the file that has its
-  first one that is not inline, and a class with constructors only where one is defined or used. In the methods of such a class,
-  and of those derived from it, names from outside of the class are uncertain in every other file. `-fstandalone-debug` describes
-  all classes everywhere.
+  first one that is not inline, and a class with constructors only where one is defined or used. Its members are found there,
+  for names and for values. A class stays an `incomplete type`, and names in its methods uncertain:
+  - where no file describes it;
+  - where files describe different types of its name, or types of it with parts that differ (the text says so). What such a
+    class leads to is asked for in the same way: a pointer in it leads to an `incomplete type` where files describe
+    different types of the name that it leads to, though one of them is in the file that describes the class;
+  - where a template argument is a type of one file or one function, or may be one: the file that only declares
+    `Box<Shared>` must have `Shared` itself, at least declared, else the text says why not. `Box<int>` is no doubt, nor is
+    `Box<Vec<int>>`, but `Box<Vec<Shared>>` is where only its name tells what it is made of, and so is an instance for the
+    address of an object;
+  - for an instance of a template, with `-gsimple-template-names`;
+  - where too much would have to be read. A page of values may read 16 MiB of other files for its types, and what a look-up
+    reads of them counts for its `lookupBudget`. The text says so, and the next question looks for it again. One type may
+    read 4 MiB, so that the others get their turn; one that needs more is not found, and has a text of its own. Making
+    the indexes of the first 16 files that a page or a look-up asks for does not count, nor does the one of all files.
+    That of a further file counts, and a type that is not found for it is looked for again by the next question.
+    A static member of an instance of a template is one of the dearer names: each type among the arguments is looked for
+    in the file that defines the member. If that has many megabytes of debug information, the look-up may spend its
+    budget there, and is uncertain then.
+    What a pointer leads to is looked for when somebody opens it, not for the text of the pointer.
+
+  `-fstandalone-debug` describes all classes everywhere.
+- **A type of a function that hides a global one of its name** is taken for the global one if it is an argument of a template
+  that its file only declares: clang writes `Box<Local>` for both, and nothing of the `Local` in the function. The members
+  that another file gives its own `Box<Local>` are shown then.
+- **A static member** is looked for among the members only in the file that describes the class, and is `not available`
+  there if another one defines it. Its name in a watch, as `Shape::count`, may tell more: that is looked for in all files.
+  Of an instance of a template another file may have one that is made of its own type of the name. The linkage name of
+  the definition tells them apart, `_ZN4CellIZ5localvE6SharedE5countE` for a `Shared` in a function; without one,
+  the file that defines the member must have the types of the arguments, as above; with one that has a `Z` in it, it must
+  describe the instance, too. Where a doubt is left, the member is `not available`, and the answer is uncertain and says
+  why. If another file defines the member, that is always so for an instance for the address of an object, and for
+  every instance with `-gsimple-template-names`.
+- **In C a tag is of one file.** Where a file only declares `struct state`, and the only `struct state` that is described is an
+  unrelated one of another file, that one's members are shown: nothing tells the two apart.
 
 **What is not read**
 
@@ -503,7 +543,8 @@ says what became of each variant. `isoline/symbols/FormatterRules.hpp` describes
   module gives; a client that has the file passes its sections to `createFrom()`.
 - Programs compiled with `-gsimple-template-names` have types without template arguments, so no rule applies to their
   containers.
-- Rules are for libc++ of wasi-sdk 34. With another library a container is shown by its members.
+- The built-in rules are for libc++ of wasi-sdk 34 and for the library of Rust that comes with rustc 1.99.1. With another
+  library a container is shown by its members.
 - DWARF 2 and 3, `.debug_types`, `.debug_frame`, `.debug_names` and `.debug_aranges`, compressed sections, and object
   files before they are linked.
 - Lines of a function whose code another tool rewrote, so that its rows do not fit any more.
@@ -512,10 +553,21 @@ says what became of each variant. `isoline/symbols/FormatterRules.hpp` describes
 
 - C and C++ are tested with real guests.
 - Rust was tried with real guests, but no test has one. Breakpoints, call stacks, steps, numbers, structures and pointers
-  work. Enums with data, `Option` and `Result` among them, show no contents yet. `String`, `Vec` and the like show their
-  inner members, as there are no rules for them.
+  work. An enum whose variants have fields, `Option` and `Result` among them, shows the variant that the value has: `None`,
+  `Some(6)`, or `Square {…}` where the fields have names. Its children are the fields, and only these are found by name; the
+  variant is one, too (`shape.Square.side`). A text has 8 fields at most. Variants that cannot exist, as one that holds an
+  `Infallible`, do not count, so `Result<i32, Infallible>` shows `Ok(12)`. Where it is not certain which variant it is, the
+  value is `not available` with the reason. The future of an `async fn` is such an enum, too: `Suspend0 {…}`. `()` shows
+  `()`.
+- The built-in rules show Rust's `String`, `&str` and `Box<str>` as their text, `Vec`, `&[T]` and `Box<[T]>` as their size and
+  elements, and `Rc`, `Arc`, `Cell` and `RefCell` as the value in them, also within an enum: `Some("x")`, `Ok(size 3)`. The
+  names of members in Rust's library may change with any rustc. The rules know those of 1.99.1; from another library with
+  other names these types show their inner members. So do `Rc<str>` and `Arc<[T]>`, `Weak`, `HashMap`, `VecDeque`, `BTreeMap`
+  and raw pointers to slices, `*const [T]`, which rustc sometimes gives to a `&[T]` in optimised code.
 - Other languages are read as far as their compilers describe them in the same way.
-- Names and values of all of them are written as C++ writes them.
+- Names and values of all of them are written as C++ writes them, but a pointer type of Rust that has a name keeps it, as
+  most do: `&i32`, `*const i32`. An array of three of them is `&i32[3]`. rustc does not name the pointers within `&str`,
+  slices and `&dyn` references, which are `u8*` and the like.
 
 **Damaged or hostile debug information** is safe to open. What cannot be read is left out, and everything is bounded.
 `SymbolOptions` has the bounds:
@@ -524,8 +576,8 @@ says what became of each variant. `isoline/symbols/FormatterRules.hpp` describes
 |---|---|---|
 | `memoryBudget` | 64 MiB | what a source keeps beside the sections |
 | `readBudget` | 256 MiB | what one question may read |
-| `lookupBudget` | 8 MiB | what may be decoded to find one name, as one in a condition; behind that the answer is uncertain, and says so; the indexes of names, which are made once, do not count |
-| `nameBudget` | 1 GiB | what is read, once, to find functions by name |
+| `lookupBudget` | 8 MiB | what may be decoded to find one name, as one in a condition, types of other files included; behind that the answer is uncertain, and says so; the indexes of names, which are made once, do not count |
+| `nameBudget` | 1 GiB | what is read, once, to find functions, globals and types of all files by name |
 | `locationBudget` | 64 MiB | the location lists that the variables of one stop may read |
 | `limits` | see `isoline/dwarf/Limits.hpp` | units, nesting, files, ranges and steps in the debug information |
 

@@ -15,6 +15,7 @@
 #include <utility>
 
 #include <isoline/symbols/FormatterRules.hpp>
+#include <isoline/symbols/SymbolSource.hpp>
 #include <isoline/symbols/detail/RuleReader.hpp>
 #include <isoline/symbols/detail/Rules.hpp>
 
@@ -61,6 +62,10 @@ TEST_CASE("FormatterRules.everyKindIsRead", "[symbols]")
         R"({ "when": "a & 0x10", "items": { "data": "a.b", "size": 3 } })",
         R"({ "when": ["a < -1", "$1 >= $2"], "items": { "data": "a", "end": "b" } })",
         R"({ "items": { "array": ".", "text": "utf16", "textEnd": "zero" } })",
+        R"({ "items": { "data": "a", "size": "n", "element": "$1", "capacity": "c" } })",
+        R"({ "readOnly": false, "items": { "data": "größe", "size": "n" } })",
+        R"({ "items": { "data": "a", "end": "e", "element": "N<$1, $2>" } })",
+        R"({ "items": { "data": "a", "size": "n", "capacity": 8, "text": "utf8" } })",
         R"({ "list": { "first": "a", "next": "n", "node": "N<$1, $2>", "value": "v" } })",
         R"({ "tree": { "root": "a", "left": "l", "right": "r", "parent": "p", "header": "h",
                        "node": "N", "value": "v", "key": "k", "mapped": "m", "size": "$2" } })",
@@ -106,6 +111,56 @@ TEST_CASE("FormatterRules.errorsOfAFile", "[symbols]")
           == "`*` alone describes every type: expected a name");
     CHECK(errorIn(R"({ "version": 1, "rules": [ { "type": "A<**, int>", "variants": [] } ] })")
           == RuleError { 1, 38, "`**` must be the last argument in `A<**, int>`" });
+    CHECK(errorIn(R"({ "version": 1, "rules": [ { "type": "A", "language": "ada", "variants": [] } ] })")
+          == RuleError { 1, 55, "unknown language `ada`: expected one of `c`, `rust`" });
+}
+
+TEST_CASE("FormatterRules.slicesOfRustLookLikeReferences", "[symbols]")
+{
+    auto const fileFor = [](std::string_view pattern) {
+        return std::format(R"({{ "version": 1, "rules": [ {{ "type": "{}", "variants": [] }} ] }})", pattern);
+    };
+    for (auto const* const pattern: { "&str", "&mut str", "&[*]", "&mut [*]", "&[u8]", "Box<[*], **>" })
+    {
+        CAPTURE(pattern);
+        CHECK(FormatterRules::read(fileFor(pattern)).has_value());
+    }
+    for (auto const* const pattern: { "&i32", "&mut i32", "&strs", "&[i32; 2]", "&&str" })
+    {
+        CAPTURE(pattern);
+        CHECK(errorIn(fileFor(pattern)).message.contains("pointers and references are shown as such"));
+    }
+    // A slice alone is no type that a value has.
+    for (auto const* const pattern: { "[*]", "[**]", "[u8]" })
+    {
+        CAPTURE(pattern);
+        CHECK(
+            errorIn(fileFor(pattern)).message
+            == std::format("no rule applies to `{}`: a slice is always behind a reference or in a box, as in "
+                           "`&[*]`",
+                           pattern));
+    }
+}
+
+TEST_CASE("FormatterRules.aRuleOfAnotherLanguageIsPassedOver", "[symbols]")
+{
+    auto read = detail::readRules(R"({ "version": 1, "rules": [
+        { "type": "A<*>", "variants": [{ "choice": { "text": "any" } }] },
+        { "type": "A<int>", "language": "rust", "variants": [{ "choice": { "text": "rust" } }] },
+        { "type": "B", "language": "c", "variants": [{ "choice": { "text": "c" } }] } ] })");
+    REQUIRE(read.has_value());
+    auto const rules = detail::RuleSet { *std::move(read) };
+    auto const wordFor = [&](std::string_view name, SourceLanguage language) {
+        auto const match = rules.find(name, language);
+        return match.has_value() ? std::get<detail::ChoiceKind>(match->rule->variants.front().kind).text
+                                 : std::string { "none" };
+    };
+    CHECK(wordFor("A<int>", SourceLanguage::Rust) == "rust");
+    CHECK(wordFor("A<int>", SourceLanguage::C) == "any");
+    CHECK(wordFor("A<int>", SourceLanguage::Unknown) == "any");
+    CHECK(wordFor("B", SourceLanguage::C) == "c");
+    CHECK(wordFor("B", SourceLanguage::Rust) == "none");
+    CHECK(wordFor("B", SourceLanguage::Unknown) == "none");
 }
 
 TEST_CASE("FormatterRules.errorsOfAVariant", "[symbols]")
@@ -132,6 +187,16 @@ TEST_CASE("FormatterRules.errorsOfAVariant", "[symbols]")
           "bad path `a..b`: expected names of members joined by `.`" },
         { R"({ "items": { "data": "", "size": 1 } })", 22, "empty path: expected names" },
         { R"({ "items": { "data": "a b", "size": 1 } })", 22, "bad path `a b`" },
+        { R"({ "items": { "data": "a", "size": 1, "element": "$3" } })",
+          49,
+          "there is no `$3`: the type's pattern has 2 `*`" },
+        { R"({ "items": { "data": "a", "size": 1, "element": " " } })", 49, "a type's name is empty" },
+        { R"({ "items": { "data": "a", "size": 1, "element": 1 } })", 49, "expected a type's name" },
+        { R"({ "items": { "array": "a", "element": "$1" } })", 39, "`element` in `items` needs `data`" },
+        { R"({ "items": { "array": "a", "capacity": 1 } })", 40, "`capacity` in `items` needs `data`" },
+        { R"({ "items": { "data": "a", "size": 1, "text": "utf8", "element": "$1" } })",
+          65,
+          "`items` has both `text` and `element`: expected one of them" },
         { R"({ "items": { "data": "a", "size": "$3" } })",
           35,
           "there is no `$3`: the type's pattern has 2 `*`" },
@@ -181,6 +246,7 @@ TEST_CASE("FormatterRules.errorsOfAVariant", "[symbols]")
         { R"({ "when": "exists A", "choice": { "text": "t" } })", 11, "types with template arguments" },
         { R"({ "when": "exists struct A<*>", "choice": { "text": "t" } })", 11, "expected `A<*>`" },
         { R"({ "when": "a == 1 && b == 2", "choice": { "text": "t" } })", 11, "an array of texts" },
+        { R"({ "when": "a == 1 || b == 2", "choice": { "text": "t" } })", 11, "an array of texts" },
         { R"({ "readOnly": 1, "choice": { "text": "t" } })", 15, "expected `true` or `false`, not a number" },
         { R"({ "comment": 1, "choice": { "text": "t" } })", 14, "expected a text, not a number" },
     });
@@ -278,7 +344,7 @@ TEST_CASE("FormatterRules.theMostExactPatternWinsThenTheLaterOne", "[symbols]")
     REQUIRE(read.has_value());
     auto const rules = detail::RuleSet { *std::move(read) };
     auto const wordFor = [&](std::string_view name) -> std::optional<std::string> {
-        auto const match = rules.find(name);
+        auto const match = rules.find(name, SourceLanguage::Unknown);
         if (!match.has_value())
             return std::nullopt;
         return std::get<detail::ChoiceKind>(match->rule->variants.front().kind).text;

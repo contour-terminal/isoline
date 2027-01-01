@@ -954,6 +954,10 @@ if(Python3_Interpreter_FOUND)
     add_test(NAME hosted-build-selftest
              COMMAND "${Python3_EXECUTABLE}" -I "${PROJECT_SOURCE_DIR}/scripts/hosted-build_test.py")
     set_tests_properties(hosted-build-selftest PROPERTIES LABELS lint)
+    # The wait of CI's jobs for their compile cache.
+    add_test(NAME wait-for-pace-selftest
+             COMMAND "${Python3_EXECUTABLE}" -I "${PROJECT_SOURCE_DIR}/scripts/wait-for-pace_test.py")
+    set_tests_properties(wait-for-pace-selftest PROPERTIES LABELS lint TIMEOUT 120)
     # The build trees' download (docs/ci.md, "Build once, test in shards"), against a server of its own.
     add_test(NAME fetch-artifact-selftest
              COMMAND "${Python3_EXECUTABLE}" -I "${PROJECT_SOURCE_DIR}/scripts/fetch-artifact_test.py")
@@ -1123,6 +1127,12 @@ add_test(NAME link-pool-selftest
                  "-DGENERATOR=${CMAKE_GENERATOR}" "-DMAKE_PROGRAM=${CMAKE_MAKE_PROGRAM}"
                  -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/link-pool_test.cmake")
 set_tests_properties(link-pool-selftest PROPERTIES LABELS lint TIMEOUT 60)
+# And how many of the compiles that take the most memory (cmake/IsolineCompilePool.cmake).
+add_test(NAME compile-pool-selftest
+         COMMAND "${CMAKE_COMMAND}" "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/compile-pool"
+                 "-DGENERATOR=${CMAKE_GENERATOR}" "-DMAKE_PROGRAM=${CMAKE_MAKE_PROGRAM}"
+                 -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/compile-pool_test.cmake")
+set_tests_properties(compile-pool-selftest PROPERTIES LABELS lint TIMEOUT 60)
 # The core:: targets it asks an installed core-cpp for are those the build files link.
 add_test(NAME core-cpp-targets
          COMMAND "${CMAKE_COMMAND}" "-DSOURCE_DIR=${PROJECT_SOURCE_DIR}"

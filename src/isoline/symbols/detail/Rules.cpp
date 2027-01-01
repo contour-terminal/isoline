@@ -13,6 +13,7 @@
 #include <utility>
 #include <vector>
 
+#include <isoline/symbols/SymbolSource.hpp>
 #include <isoline/symbols/detail/TypePattern.hpp>
 
 namespace isoline::symbols::detail
@@ -50,14 +51,19 @@ RuleSet::RuleSet(std::vector<Rule> rules): _rules { std::move(rules) }
     }
 }
 
-std::optional<RuleSet::Match> RuleSet::find(std::string_view name) const
+std::optional<RuleSet::Match> RuleSet::find(std::string_view name, SourceLanguage language) const
 {
     auto const entries = _entries.find(TypePattern::keyOf(name));
     if (entries == _entries.end())
         return std::nullopt;
     for (auto const& entry: entries->second)
+    {
+        auto const& rule = _rules[entry.rule];
+        if (rule.language.value_or(language) != language)
+            continue;
         if (auto arguments = patternOf(entry).match(name))
-            return Match { .rule = &_rules[entry.rule], .arguments = *std::move(arguments) };
+            return Match { .rule = &rule, .arguments = *std::move(arguments) };
+    }
     return std::nullopt;
 }
 
