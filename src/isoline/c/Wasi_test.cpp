@@ -600,6 +600,63 @@ TEST_CASE("wasi.storeRunUntilRefused", "[c-api][wasi]")
     isoline_wasi_host_delete(other);
 }
 
+TEST_CASE("wasi.runUntilSeesAHostCallEnd", "[c-api][wasi]")
+{
+    // A host function the component exports as it imports it: its call ends with no guest code to resume, in
+    // a turn that leaves the store idle.
+    auto rig = WasiRig { R"((component
+      (import "wasi:clocks/monotonic-clock@0.3.2" (instance $clock
+        (export "wait-for" (func async (param "how-long" u64)))))
+      (alias export $clock "wait-for" (func $wait-for))
+      (export "wait-for" (func $wait-for))
+    ))" };
+    auto const waitFor = [&rig](uint64_t nanoseconds) {
+        return rig.start("wait-for", [nanoseconds](isoline_component_value_builder_t* builder) {
+            REQUIRE(isoline_component_value_builder_scalar(builder, nanoseconds) == nullptr);
+        });
+    };
+
+    SECTION("it returns")
+    {
+        auto* call = waitFor(Second / 20);
+        CHECK(rig.run(call) == ISOLINE_RUN_DONE);
+        CHECK(isoline_call_state(call) == ISOLINE_CALL_RETURNED);
+        isoline_call_delete(call);
+    }
+
+    SECTION("it is cancelled")
+    {
+        auto* call = waitFor(3600 * Second);
+        CHECK(isoline_call_cancel(call) == nullptr);
+        CHECK(rig.run(call) == ISOLINE_RUN_DONE);
+        CHECK(isoline_call_state(call) == ISOLINE_CALL_CANCELLED);
+        isoline_call_delete(call);
+    }
+}
+
+TEST_CASE("wasi.runUntilSeesAStuckCall", "[c-api][wasi]")
+{
+    // The guest waits on a set nothing is in, which neither the store nor the host's loop can end: the run
+    // says so at once, long before its timeout, and the call goes on waiting.
+    auto rig = WasiRig { R"((component
+      (core module $memory (memory (export "m") 1))
+      (core instance $memory (instantiate $memory))
+      (core func $set (canon waitable-set.new))
+      (core module $guest
+        (import "" "set" (func $set (result i32)))
+        (func (export "run") (result i32)
+          (i32.or (i32.const 2) (i32.shl (call $set) (i32.const 4))))
+        (func (export "callback") (param i32 i32 i32) (result i32) unreachable))
+      (core instance $guest (instantiate $guest (with "" (instance (export "set" (func $set))))))
+      (func (export "run") async
+        (canon lift (core func $guest "run") async (callback (core func $guest "callback"))))
+    ))" };
+    auto* call = rig.start("run");
+    CHECK(rig.run(call, 3600 * Second) == ISOLINE_RUN_IDLE);
+    CHECK(isoline_call_state(call) == ISOLINE_CALL_RUNNING);
+    isoline_call_delete(call);
+}
+
 TEST_CASE("wasi.callbackReentrancy", "[c-api][wasi]")
 {
     auto stdio = Stdio {};

@@ -74,6 +74,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
   number of them. A host function of your own that copies its arguments keeps the charge with
   `IHostCompletion::holdArguments()`, which an implementation of `IHostCompletion` must now have
   ([embedding.md](docs/embedding.md)).
+- **`isoline_wasi_host_run_until` reports `ISOLINE_RUN_DONE` for a host function called straight from the embedder**, one
+  the component exports as it imports it. It said `ISOLINE_RUN_IDLE` although the call had just returned or been
+  cancelled.
 - **A path of more than 98,301 bytes is `name-too-long` and a datagram of more than 65,527 `datagram-too-large`** before
   the call waits for a thread or for the socket, on every system.
 - **`isoline serve` no longer crashes when it is stopped while a request waits for a store**

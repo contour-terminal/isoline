@@ -972,7 +972,10 @@ auto driveOnHost(detail::WasiHostState& state,
                     loop.runOnce(std::min<std::chrono::nanoseconds>(deadline - now, InterruptSlice));
                 continue;
             case componentApi::TickResult::Idle:
-                if (loop.runOnce(std::chrono::nanoseconds { 0 }).idle)
+                // The turn resumed no guest, but may have run the completion the call resolved with, as a
+                // host function's called straight from here.
+                if (call.state() == componentApi::PendingState::Running
+                    && loop.runOnce(std::chrono::nanoseconds { 0 }).idle)
                     return HostDrive { .end = HostDriveEnd::Idle };
                 continue;
         }
