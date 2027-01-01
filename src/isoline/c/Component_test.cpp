@@ -6,21 +6,31 @@
 
 #include <catch2/catch_test_macros.hpp>
 
+#include <algorithm>
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <expected>
 #include <filesystem>
+#include <format>
 #include <random>
 #include <span>
 #include <string>
 #include <string_view>
+#include <variant>
 #include <vector>
 
 #include <isoline/api/Engine.hpp>
+#include <isoline/api/Imports.hpp>
+#include <isoline/api/Module.hpp>
+#include <isoline/api/Store.hpp>
+#include <isoline/c/detail/Cache.hpp>
 #include <isoline/c/detail/ComponentHandles.hpp>
 #include <isoline/c/detail/Engine.hpp>
 #include <isoline/c/isoline.h>
 #include <isoline/component/runtime/testing/StoreFixtures.hpp>
+#include <isoline/runtime/ContextSlot.hpp>
+#include <isoline/runtime/testing/ContextSlotSample.hpp>
 
 namespace detail = isoline::c::detail;
 namespace componentApi = isoline::component::api;
@@ -64,6 +74,102 @@ auto engineOf(isoline_execution_engine_t kind) -> wasm_engine_t*
     return engine;
 }
 
+/// Component options that load core modules through @p cache.
+auto cachedOptions(isoline_cache_t* cache) -> isoline_component_options_t*
+{
+    auto* options = static_cast<isoline_component_options_t*>(nullptr);
+    REQUIRE(isoline_component_options_new(&options) == nullptr);
+    REQUIRE(isoline_component_options_set_cache(options, cache) == nullptr);
+    return options;
+}
+
+/// @p text loaded as a component of @p engine under @p options.
+auto componentOf(wasm_engine_t* engine, isoline_component_options_t const* options, std::string_view text)
+    -> isoline_component_t*
+{
+    auto const bytes = isoline::component::runtime::testing::componentOfText(text);
+    auto* component = static_cast<isoline_component_t*>(nullptr);
+    auto* const error = isoline_component_new(
+        engine, options, reinterpret_cast<uint8_t const*>(bytes.data()), bytes.size(), &component);
+    if (error != nullptr)
+        FAIL(messageOf(error));
+    return component;
+}
+
+/// The statistics of @p cache.
+auto statisticsOf(isoline_cache_t* cache) -> isoline_cache_statistics_t
+{
+    auto statistics = isoline_cache_statistics_t {};
+    statistics.struct_size = sizeof(isoline_cache_statistics_t);
+    isoline_cache_statistics(cache, &statistics);
+    return statistics;
+}
+
+/// What the export "run" of @p component gives, a u32, in a store of its own.
+auto runOf(wasm_engine_t* engine, isoline_component_t const* component) -> uint64_t
+{
+    auto* linker = static_cast<isoline_component_linker_t*>(nullptr);
+    REQUIRE(isoline_component_linker_new(nullptr, &linker) == nullptr);
+    auto* store = static_cast<isoline_component_store_t*>(nullptr);
+    REQUIRE(isoline_component_store_new(engine, nullptr, &store) == nullptr);
+    auto* instance = static_cast<isoline_component_instance_t*>(nullptr);
+    REQUIRE(isoline_component_instantiate(store, component, linker, &instance) == nullptr);
+    auto* function = static_cast<isoline_component_func_t*>(nullptr);
+    REQUIRE(isoline_component_instance_func(instance, "run", 3, &function) == nullptr);
+    auto* builder = static_cast<isoline_component_value_builder_t*>(nullptr);
+    REQUIRE(isoline_component_func_arguments(function, &builder) == nullptr);
+    auto* arguments = static_cast<isoline_component_values_t*>(nullptr);
+    REQUIRE(isoline_component_value_builder_finish(builder, &arguments) == nullptr);
+    isoline_component_value_builder_delete(builder);
+    auto* results = static_cast<isoline_component_values_t*>(nullptr);
+    auto* trap = static_cast<wasm_trap_t*>(nullptr);
+    REQUIRE(isoline_component_func_call(function, arguments, &results, &trap) == nullptr);
+    REQUIRE(trap == nullptr);
+    auto root = isoline_component_value_t {};
+    REQUIRE(isoline_component_values_root(results, 0, &root) == nullptr);
+    auto const value = isoline_component_value_scalar_bits(results, root);
+    isoline_component_values_delete(results);
+    isoline_component_values_delete(arguments);
+    isoline_component_func_delete(function);
+    isoline_component_instance_delete(instance);
+    isoline_component_store_delete(store);
+    isoline_component_linker_delete(linker);
+    return value;
+}
+
+/// What run() of the ContextSlotModule @p module gives, instantiated alone with host functions: a get that
+/// gives 5, and a set that forgets.
+auto runAlone(isoline::api::Engine const& engine, isoline::api::Module const& module) -> uint32_t
+{
+    using isoline::api::HostContext;
+    using isoline::api::Value;
+    auto imports = isoline::api::Imports {};
+    imports.define("env",
+                   "__wasm_get_stack_pointer",
+                   { .params = {}, .results = { isoline::binary::I32 } },
+                   isoline::api::makeHostFunction(
+                       [](HostContext&, std::span<Value const>, std::span<Value> results) noexcept
+                           -> std::expected<void, isoline::api::HostFailure> {
+                           results[0] = isoline::api::I32 { 5 };
+                           return {};
+                       }));
+    imports.define(
+        "env",
+        "__wasm_set_stack_pointer",
+        { .params = { isoline::binary::I32 }, .results = {} },
+        isoline::api::makeHostFunction([](HostContext&, std::span<Value const>, std::span<Value>) noexcept
+                                           -> std::expected<void, isoline::api::HostFailure> { return {}; }));
+    auto allocator = isoline::api::HeapMemoryAllocator {};
+    auto store = isoline::api::Store { engine, allocator };
+    auto instance = store.instantiate(module, imports);
+    REQUIRE(instance.has_value());
+    auto const run = instance->function("run");
+    REQUIRE(run.has_value());
+    auto results = std::array<Value, 1> {};
+    REQUIRE(instance->call(*run, {}, results).has_value());
+    return std::get<isoline::api::I32>(results[0]).bits;
+}
+
 /// Loads every core module through the engine, but refuses ordinal @p refused.
 class RefusingLoader final: public componentApi::ICoreModuleLoader
 {
@@ -73,13 +179,15 @@ class RefusingLoader final: public componentApi::ICoreModuleLoader
     {
     }
 
-    [[nodiscard]] auto load(componentApi::CoreModuleKey key, std::span<std::byte const> bytes) noexcept
+    [[nodiscard]] auto load(componentApi::CoreModuleKey key,
+                            std::span<std::byte const> bytes,
+                            std::span<isoline::runtime::ContextSlotImport const> contextSlots) noexcept
         -> std::expected<isoline::api::Module, isoline::api::LoadError> override
     {
         if (key.ordinal == _refused)
             return std::unexpected { isoline::api::LoadError {
                 isoline::api::ModuleTooLarge { .bytes = bytes.size(), .limit = 0 } } };
-        return _inner.load(key, bytes);
+        return _inner.load(key, bytes, contextSlots);
     }
 
   private:
@@ -114,6 +222,26 @@ class ScratchDirectory
     std::filesystem::path _path;
 };
 
+/// An open cache beneath @p scratch.
+auto openCache(ScratchDirectory const& scratch) -> isoline_cache_t*
+{
+    auto const directory = scratch.cacheDirectory();
+    auto* options = static_cast<isoline_cache_options_t*>(nullptr);
+    REQUIRE(isoline_cache_options_new(directory.data(), directory.size(), &options) == nullptr);
+    auto* cache = static_cast<isoline_cache_t*>(nullptr);
+    REQUIRE(isoline_cache_open(options, &cache) == nullptr);
+    isoline_cache_options_delete(options);
+    return cache;
+}
+
+/// The definitions of a `$env` whose stack pointer is a global of a core module, 100 at first.
+constexpr auto OrdinaryWiring = std::string_view { R"(
+  (core module $lib
+    (global (mut i32) (i32.const 100))
+    (func (export "__wasm_get_stack_pointer") (result i32) (global.get 0))
+    (func (export "__wasm_set_stack_pointer") (param i32) (global.set 0 (local.get 0))))
+  (core instance $env (instantiate $lib)))" };
+
 } // namespace
 
 TEST_CASE("Component.coreModuleErrorCarriesOrdinal", "[c-api][component]")
@@ -142,12 +270,7 @@ TEST_CASE("Component.throughCacheHitsSecondTime", "[c-api][component][cache]")
     if (codeOf(isoline_engine_availability(ISOLINE_EXECUTION_ENGINE_COMPILED)) != 0)
         SKIP("the compiled engine does not run here");
     auto const scratch = ScratchDirectory {};
-    auto const directory = scratch.cacheDirectory();
-    auto* cacheOptions = static_cast<isoline_cache_options_t*>(nullptr);
-    REQUIRE(isoline_cache_options_new(directory.data(), directory.size(), &cacheOptions) == nullptr);
-    auto* cache = static_cast<isoline_cache_t*>(nullptr);
-    REQUIRE(isoline_cache_open(cacheOptions, &cache) == nullptr);
-    isoline_cache_options_delete(cacheOptions);
+    auto* const cache = openCache(scratch);
 
     auto* const engine = engineOf(ISOLINE_EXECUTION_ENGINE_COMPILED);
     auto* options = static_cast<isoline_component_options_t*>(nullptr);
@@ -171,6 +294,80 @@ TEST_CASE("Component.throughCacheHitsSecondTime", "[c-api][component][cache]")
     }
     isoline_component_options_delete(options);
     wasm_engine_delete(engine);
+    isoline_cache_delete(cache);
+}
+
+TEST_CASE("Component.sameModuleWiredTwoWaysThroughTheCache", "[c-api][component][cache]")
+{
+    if (codeOf(isoline_engine_availability(ISOLINE_EXECUTION_ENGINE_COMPILED)) != 0)
+        SKIP("the compiled engine does not run here");
+    // One module's bytes: alone, bound to the context built-ins and bound to ordinary functions. Its code for
+    // the built-ins is an entry of its own; bound to ordinary functions it is the code it is alone, one entry
+    // for both. The third entry is the core module that defines those functions.
+    namespace fixtures = isoline::component::runtime::testing;
+    auto const scratch = ScratchDirectory {};
+    auto* const cache = openCache(scratch);
+    auto* const engine = engineOf(ISOLINE_EXECUTION_ENGINE_COMPILED);
+    auto* const options = cachedOptions(cache);
+    // Named as in the components, as the name is among the bytes.
+    auto const module = fixtures::coreModule(
+        std::format("(module $main{})", isoline::runtime::testing::ContextSlotModuleFields));
+    for (auto const round: { 0U, 1U })
+    {
+        CAPTURE(round);
+        auto const alone = detail::loadCached(engine->state, *cache, module, {});
+        REQUIRE(alone.has_value());
+        CHECK((*alone)->module.contextSlots().empty());
+        CHECK(runAlone(engine->state->engine, (*alone)->module) == 6);
+
+        auto* const context = componentOf(engine, options, fixtures::stackPointerComponent());
+        auto const& listed = context->component.coreModules()[0];
+        CHECK(std::ranges::equal(listed.contextSlots(), isoline::runtime::testing::ContextSlotModuleList));
+        CHECK(std::ranges::equal(listed.code()->contextSlots(),
+                                 isoline::runtime::testing::ContextSlotModuleList));
+        CHECK(runOf(engine, context) == 42);
+        isoline_component_delete(context);
+
+        auto* const ordinary = componentOf(engine, options, fixtures::stackPointerComponent(OrdinaryWiring));
+        for (auto const& core: ordinary->component.coreModules())
+            CHECK(core.code()->contextSlots().empty());
+        CHECK(runOf(engine, ordinary) == 142);
+        isoline_component_delete(ordinary);
+
+        auto const statistics = statisticsOf(cache);
+        CHECK(statistics.misses == 3);
+        CHECK(statistics.hits == 1U + (4U * round));
+    }
+    isoline_component_options_delete(options);
+    wasm_engine_delete(engine);
+    isoline_cache_delete(cache);
+}
+
+TEST_CASE("Component.contextSlotsWithoutTheCache", "[c-api][component][cache]")
+{
+    // The ways past the cache keep the list: an engine that caches nothing, and a cache that serves none.
+    namespace fixtures = isoline::component::runtime::testing;
+    auto const scratch = ScratchDirectory {};
+    auto* const cache = openCache(scratch);
+    auto* const options = cachedOptions(cache);
+    auto const check = [&](isoline_execution_engine_t kind) {
+        auto* const engine = engineOf(kind);
+        auto* const component = componentOf(engine, options, fixtures::stackPointerComponent());
+        CHECK(std::ranges::equal(component->component.coreModules()[0].contextSlots(),
+                                 isoline::runtime::testing::ContextSlotModuleList));
+        CHECK(runOf(engine, component) == 42);
+        isoline_component_delete(component);
+        wasm_engine_delete(engine);
+        CHECK(statisticsOf(cache).misses == 0);
+    };
+    check(ISOLINE_EXECUTION_ENGINE_INTERPRETER);
+    if (codeOf(isoline_engine_availability(ISOLINE_EXECUTION_ENGINE_COMPILED)) == 0)
+    {
+        cache->health = detail::CacheHealth::Poisoned;
+        check(ISOLINE_EXECUTION_ENGINE_COMPILED);
+        cache->health = detail::CacheHealth::Usable;
+    }
+    isoline_component_options_delete(options);
     isoline_cache_delete(cache);
 }
 

@@ -175,6 +175,7 @@ namespace
                       runtime::ICountingArena& arena,
                       CompileCancellation const& cancellation,
                       validate::ValidatedModule const& module,
+                      std::span<runtime::ContextSlotImport const> contextSlots,
                       ICodeSealer* sealer):
             _config { config },
             _target { target },
@@ -182,6 +183,7 @@ namespace
             _cancellation { cancellation },
             _interruption { cancellation },
             _module { module },
+            _contextSlots { contextSlots },
             _sealer { sealer },
             _contextReload { translation::contextReloadOf(module) },
             // Only a module that reloads its context after every call reads it.
@@ -218,6 +220,7 @@ namespace
             auto const& module = _module.module();
             auto const functionCount = static_cast<uint32_t>(module.code.size());
             auto state = ModuleState { _module, _arena };
+            Require(translation::areContextSlotImports(state.index, _contextSlots));
             auto& buffer = state.buffer;
             state.labels.reserve(functionCount);
             for ([[maybe_unused]] auto const function: std::views::iota(uint32_t { 0 }, functionCount))
@@ -479,6 +482,7 @@ namespace
                 .branchTargets = _target.branchTargets(),
                 .wideValues = wideValuesOf(_module),
                 .contextReload = _contextReload,
+                .contextSlots = { _contextSlots.begin(), _contextSlots.end() },
             };
             if (!_placed.empty())
             {
@@ -540,7 +544,8 @@ namespace
                                                .importedFunctions = importedFunctionsOf(_module.module()),
                                                .codeIndex = codeIndex,
                                                .contextReload = _contextReload,
-                                               .contextOnReturn = _contextOnReturn };
+                                               .contextOnReturn = _contextOnReturn,
+                                               .contextSlots = _contextSlots };
             auto charge = ArenaLiveInCharge { _arena };
             auto const allocator = registerallocation::LinearScanAllocator { _config.limits, charge };
             // Every temporary of the function, from its own monotonic arena: given back chunk by chunk once
@@ -705,6 +710,7 @@ namespace
         CompileCancellation const& _cancellation;
         CancellationInterruption _interruption; ///< _cancellation, as allocation and encoding ask it.
         validate::ValidatedModule const& _module;
+        std::span<runtime::ContextSlotImport const> _contextSlots; ///< The imports that are slot accesses.
         ICodeSealer* _sealer; ///< Where the code is sealed from the buffer; none to hold it in CompiledCode.
         /// Whether the module's functions reload their context after every call (P5b Decision D7).
         machine::ContextReload _contextReload;
@@ -1003,7 +1009,8 @@ std::expected<SelectedFunction, CompileError> selectFunction(FunctionInput const
             .features = lowered,
             .observerPolls = input.config.observerPolls,
             .exceptionSites = translation::exceptionSitesFor(input.config.features, targetFeatures),
-            .tracedReferences = translation::tracedReferencesFor(input.config.features, targetFeatures) },
+            .tracedReferences = translation::tracedReferencesFor(input.config.features, targetFeatures),
+            .contextSlots = input.contextSlots },
         memory);
     auto const interruption = CancellationInterruption { input.cancellation };
     auto const selection = machine::SelectionContext { .config = input.config,
@@ -1072,23 +1079,28 @@ std::expected<void, CompileError> checkConsistent(machine::CpuFeatures features)
     return {};
 }
 
-std::expected<CompiledCode, CompileError> Compiler::compile(validate::ValidatedModule const& module) const
+std::expected<CompiledCode, CompileError> Compiler::compile(
+    validate::ValidatedModule const& module, std::span<runtime::ContextSlotImport const> contextSlots) const
 {
-    return compileWith(module, nullptr);
+    return compileWith(module, contextSlots, nullptr);
 }
 
-std::expected<CompiledCode, CompileError> Compiler::compile(validate::ValidatedModule const& module,
-                                                            ICodeSealer& sealer) const
+std::expected<CompiledCode, CompileError> Compiler::compile(
+    validate::ValidatedModule const& module,
+    std::span<runtime::ContextSlotImport const> contextSlots,
+    ICodeSealer& sealer) const
 {
-    return compileWith(module, &sealer);
+    return compileWith(module, contextSlots, &sealer);
 }
 
-std::expected<CompiledCode, CompileError> Compiler::compileWith(validate::ValidatedModule const& module,
-                                                                ICodeSealer* sealer) const
+std::expected<CompiledCode, CompileError> Compiler::compileWith(
+    validate::ValidatedModule const& module,
+    std::span<runtime::ContextSlotImport const> contextSlots,
+    ICodeSealer* sealer) const
 {
     // Constant folding runs on host float arithmetic: the IEEE defaults, whatever the caller's environment.
     auto const environment = runtime::FloatEnvironmentScope { runtime::libraryRoundingMode() };
-    return ModuleCompile { _config, *_target, *_arena, *_cancellation, module, sealer }.run();
+    return ModuleCompile { _config, *_target, *_arena, *_cancellation, module, contextSlots, sealer }.run();
 }
 
 } // namespace isoline::compiler

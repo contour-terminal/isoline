@@ -3,6 +3,7 @@
 // trap and a trap_if (Selector.cpp's emitRow() cases and emitTrapIf()) selected for BranchTrapCases, captured
 // before their rows were converted to steps (#541's L1) by Arm64Steps.captureOldControlFamilyEmissions at 5e00982f3, since removed: each
 // case's name, then labelledTextOf() its function.
+// TrapIfZeroSubject names its index's width since #576.
 // clang-format off
     { "branch on a register",
       R"text(Entry #1 #2 #4
@@ -235,7 +236,7 @@ TrapIfSubject #2 #6 vg5:u
 AddShiftedX vg6:d vg3:u vg5:u #0 #4
 CselX vg7:d vg6:u pg32:u #3
 LdurX vg8:d [vg7,-,s1,x0,f0,c-,8]
-TrapIfZeroSubject vg8:u #7 vg1:u
+TrapIfZeroSubject vg8:u #7 vg1:u #0
 LdrW vg9:d [vg8,-,s1,x0,f0,c-,16]
 LdrX vg10:d [pg27,-,s1,x0,f0,c-,32]
 LdrW vg11:d [vg10,-,s1,x0,f0,c-,0]

@@ -507,6 +507,8 @@ class Thread
     [[nodiscard]] Task& task() const noexcept { return *_task; }
     /// @return Its index in its instance's thread table, once registered.
     [[nodiscard]] std::optional<uint32_t> index() const noexcept { return _index; }
+    /// Where its context slots are kept while it is not the innermost thread (Scheduler::innermostThread()):
+    /// the innermost one's may live elsewhere, and are read through runtime::Store::contextSlots().
     /// @return Its two context slots (`context.get`/`context.set`).
     [[nodiscard]] std::array<uint64_t, isoline::runtime::ContextSlotCount>& storage() noexcept
     {

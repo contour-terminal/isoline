@@ -11,6 +11,7 @@
 #include <expected>
 #include <memory_resource>
 #include <optional>
+#include <span>
 #include <vector>
 
 #include <isoline/Features.hpp>
@@ -20,6 +21,7 @@
 #include <isoline/compiler/CompileLimits.hpp>
 #include <isoline/compiler/intermediate/Function.hpp>
 #include <isoline/compiler/translation/ExceptionTranslation.hpp>
+#include <isoline/runtime/ContextSlot.hpp>
 #include <isoline/runtime/ExecutionMode.hpp>
 #include <isoline/runtime/MemoryLayout.hpp>
 
@@ -135,7 +137,27 @@ struct TranslationInput
     /// compile's features lack garbage collection, objects and externrefs too where they hold it
     /// (tracedReferencesFor()).
     TracedReferences tracedReferences;
+    /// The function imports whose direct calls become context slot accesses (areContextSlotImports()); empty
+    /// for none.
+    std::span<runtime::ContextSlotImport const> contextSlots;
 };
+
+/// Whether @p imports may be TranslationInput::contextSlots of the module @p index indexes: ascending by
+/// function without repeats, each a function import whose type is its access's (a get () -> (t), a set
+/// (t) -> ()), of a slot below runtime::ContextSlotCount.
+/// @param index The module's index.
+/// @param imports The list.
+/// @return Whether it may.
+[[nodiscard]] bool areContextSlotImports(ModuleIndex const& index,
+                                         std::span<runtime::ContextSlotImport const> imports) noexcept;
+
+/// areContextSlotImports() of a module without an index: one is made where @p imports holds any.
+/// @param module The module.
+/// @param imports The list.
+/// @return Whether it may.
+/// @throws std::bad_alloc When the host has no memory for the index.
+[[nodiscard]] bool areContextSlotImports(binary::Module const& module,
+                                         std::span<runtime::ContextSlotImport const> imports);
 
 /// The most entries translate() lets a function's operand pool, or its immediate pool, hold: the
 /// CompileLimits::maxPoolEntries of @p limits, never more than half of what a pool index addresses
@@ -240,6 +262,9 @@ inline constexpr auto TranslationCeilingCheck = CeilingCheck::Enforced;
 /// call instruction is its CallFormTable row (TailCalls.hpp): a tail call (return_call, return_call_indirect,
 /// return_call_ref) makes its call's checks, then leaves the frame and ends its block with its terminator
 /// (returnCall, returnCallIndirect, returnCallReference; P5b Decision D7), after which the code is dead.
+/// A direct call of an import TranslationInput::contextSlots lists is no call but its access
+/// (contextSlotGet32 to contextSlotSet64): no countdown is stored, no context reloaded, and it is no
+/// safepoint; its return_call is the access, then the function's return.
 ///
 /// Exception handling (P5b Decisions D15 and D16), where the module uses it (ModuleIndex::exceptionSites())
 /// and features admit it: every call of the function index space and every throw is a safepoint. Its roots

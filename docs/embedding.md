@@ -727,8 +727,9 @@ builds with MSVC, and every other standard library, refuse as described; the mem
 ## Errors
 
 `Engine::load()` fails with a `LoadError`: `ModuleTooLarge` (before a byte is decoded),
-`HostMemoryExhausted`, a `DecodeError`, a `ValidationError`, or `CompileLimitExceeded` when lowering it
-for the interpreter would exceed one of its limits (`CompileLimit`). The refusal names the limit, the
+`HostMemoryExhausted`, a `DecodeError`, a `ValidationError`, `ContextSlotImportsRefused` for a list of context slot
+imports that does not fit the module, or `CompileLimitExceeded` when lowering it
+for the interpreter would exceed one of its limits (`CompileLimit`). That refusal names the limit, the
 function it came at (its index in the code section, or `ModuleLevel`), and what was asked for and allowed,
 in the limit's unit:
 
@@ -763,10 +764,11 @@ A failed call is a `CallError`: its `detail` says how it ended, `failure()` redu
 `Store::instantiate()` fails with an `InstantiateError`: `EngineMismatch`, `ImportCountMismatch
 { expected, given }` (`instantiateByPosition()` only), `ForeignImport { index }`,
 `LinkError` (`UnknownImport` for an import with no definition, `IncompatibleImportType` for one of
-another kind or type), `LimitExceeded { limit }` (the instance would exceed one of the store's limits,
-checked before anything is allocated), `AllocationFailure { kind, reason }`, `HostMemoryExhausted`, or a
-`CallError` when initializing it (a segment, the start function) failed as a call does; that error's
-`refusedGrowth` is the start function's.
+another kind or type, `ContextSlotMismatch` where the module's code makes a component's `context.get` or
+`context.set` itself and its import is given any other function), `LimitExceeded { limit }` (the instance would
+exceed one of the store's limits, checked before anything is allocated), `AllocationFailure { kind, reason }`,
+`HostMemoryExhausted`, or a `CallError` when initializing it (a segment, the start function) failed as a call
+does; that error's `refusedGrowth` is the start function's.
 
 Contour's `IWasmBackend` contract maps onto these as follows:
 
@@ -991,9 +993,9 @@ component is refused here and accepted there.
 Loading a component (`component::api::Component::load`) takes time linear in its bytes, bounded by
 the same caps: one decode pass, one validation pass, each charged as it goes (the type caps,
 `maxSubtypingSteps`, `maxCoreMatchingSteps`), one SHA-256 pass over the bytes, then each embedded core
-module validated decode-only and, only once the whole component validated, loaded once through the
-`ICoreModuleLoader` (each within the engine's `LoadLimits::maxModuleBytes`), then one plan step per
-definition. Nothing in it is interruptible but the loader, which may refuse a module and so end the
+module validated decode-only, then one plan step per definition and, only once the whole component
+validated and is planned, each module loaded once through the `ICoreModuleLoader` (each within the engine's
+`LoadLimits::maxModuleBytes`). Nothing in it is interruptible but the loader, which may refuse a module and so end the
 load; an embedder that loads untrusted components lowers `maxComponentBytes` to bound the time, as
 Contour's extension host (P9) does for extensions. The loaded modules must be the engine's: a module
 of another engine identity, or a validator whose core features are not the engine's, is refused at
@@ -1002,6 +1004,29 @@ identity as well as by the component hash and ordinal. A loader must hand back t
 is given hold: each module's imports and exports are checked against what validation found for its
 ordinal, names, kinds and types (concrete type indices aside), and a module of another shape is refused
 (`CoreModuleShapeMismatch`), the mark of a cache keyed too coarsely.
+
+**A loader passes the context slot imports on.** A program built for `wasm32-wasip3` keeps its stack pointer in the
+component thread's context slot 0, which it reaches through imports that the component binds to `canon context.get`
+and `context.set`. `ICoreModuleLoader::load()` is given the module's list of such imports (`runtime::ContextSlotImport`:
+the import's function index, and what it reads or writes), so that the compiled engine makes each of their calls one
+load or store instead of a call. The loader hands the list to `Engine::load(bytes, contextSlots, cancellation)`, or, with
+a cache, to `precompileWithProof(bytes, contextSlots)` and `loadPrecompiled(..., contextSlots)`. Most modules have an
+empty one.
+
+- The same bytes wired differently are different code. A cache keyed by the component's hash and the ordinal
+  (`CoreModuleKey`) tells them apart already. One keyed by the module's bytes adds the list to its key, as
+  `cache::CoreModuleSource { .moduleHash, .contextSlots }` does; with the empty list, a component's module shares its
+  entry with the same module loaded alone.
+- The engine checks the list against the module on every engine: one that is out of order, or names anything but a
+  function import of the access's type, is refused `ContextSlotImportsRefused`. A cache that hands out another module's
+  bytes meets this, or `CoreModuleShapeMismatch`.
+- `Module::contextSlots()` is the list a module was loaded with, on every engine; only the compiled engine's code
+  depends on it. `Component::load()` refuses a module of another list, or of none where the component gives one
+  (`CoreModuleContextSlotsMismatch`): the first would be wrong, and the second right but slow.
+- A compiled module from `Component::coreModules()` that is instantiated by hand needs those imports bound to the same
+  context accesses; any other binding is refused (`LinkErrorCode::ContextSlotMismatch`). Such an instance runs under no
+  component thread, so it has no slots: a call that reaches one of the accesses ends the process on the interpreters.
+  On the compiled engine, a debug build ends it as such an instance is entered, and a release build reads zero.
 
 A component store's handles are capped by `maxHandles` (1000000), where the component model's
 `definitions.py` caps only each table's indices (2^28 − 1) and has no store-wide cap at all. The cap
@@ -1260,14 +1285,18 @@ take the object's buffer without copying it.
   spares that load a second decode and validation of the module; every other check still runs, and a proof
   of another module, another engine identity or other load limits is refused
   (`PrecompiledRefused{ValidationProofMismatch}`). Objects from the cache or a trusted channel have no proof,
-  and validate in full ([cache.md](cache.md#what-a-load-re-checks)).
+  and validate in full ([cache.md](cache.md#what-a-load-re-checks)). A second argument is the list of context slot
+  imports to compile a component's core module for (`precompileWithProof(bytes, contextSlots)`), which the payload
+  records.
 - **`Engine::loadPrecompiled(object, CallerModuleBytes)`** takes the code of an object back, re-checking
   every assumption it rests on ([cache.md](cache.md#what-a-load-re-checks)), in a fixed order, and fails with
   a `LoadError`: a `PrecompiledRefused` naming which assumption failed (`NotCompiledEngine`, `WrongBuild`,
-  `IdentityMismatch`, `UnexpectedModuleBytes`, `PayloadMalformed`, `ModuleBytesMismatch`,
+  `IdentityMismatch`, `UnexpectedModuleBytes`, `PayloadMalformed`, `ModuleBytesMismatch`, `ContextSlotsMismatch`,
   `ValidationProofMismatch` with a proof, `StructureInvalid`, and last `FaultHandlerMissing`), or what `load()` fails with too (`EngineUnavailable`, `ModuleTooLarge`, a
   validation error, `CompileRefused`). It does not check the object's format version: `verifyObject()` and
-  `acceptFromTrustedChannel()` do, before an object exists. There are two overloads, one per way an object reaches the engine: a
+  `acceptFromTrustedChannel()` do, before an object exists. A last argument, empty by default, is the list of context
+  slot imports the module is wanted with; code compiled for any other is `ContextSlotsMismatch`, and is compiled
+  again. There are two overloads, one per way an object reaches the engine: a
   `cache::VerifiedObject`, which only `verifyObject()` and `sealObject()` make (the key holder's), and a
   `cache::TrustedChannelObject`, which only `cache::acceptFromTrustedChannel()` makes, for a process that
   received the bytes over the embedder's own verified channel and holds no key. There is no overload for
@@ -1396,7 +1425,8 @@ it (`typed::drop(context.store(), own)`) unless it hands it back: an own it forg
 `maxHostOwns`, until the store ends.
 
 **Loading.** `Component::load` decodes and validates the component, then loads each embedded core module
-through the `ICoreModuleLoader` it is given, keyed by the component's SHA-256 and the module's ordinal: the
+through the `ICoreModuleLoader` it is given, keyed by the component's SHA-256 and the module's ordinal, with the
+module's context slot imports: the
 hand-written guest has two core modules, the C toolchain's three (its code, and wit-component's shim and
 fixup). A `Component` is immutable and shared, so it is loaded once and instantiated any number of times.
 
@@ -2022,7 +2052,8 @@ What a component store takes from the core store under it, and what it gives bac
 What Contour's extension host (P9) does, each item shown by `Extension_test.cpp`:
 
 - Load each extension's component once, through an `ICoreModuleLoader` backed by the module cache, keyed by
-  the engine's identity, the component's hash and the module's ordinal.
+  the engine's identity, the component's hash and the module's ordinal (or by the module's bytes and its context
+  slot imports), and pass those imports on to the engine.
 - Give every instance a `ComponentStore` of its own, with an allocator of its own: Contour's provision holds
   one memory, and each guest's instantiation allocates one.
 - Set the caps: a lower `maxComponentBytes` for untrusted components, `maxLiveValueBytes` (Contour's
@@ -2103,7 +2134,7 @@ its budget runs out, in the same order:
 <!-- poll-sites:begin -->
 - **function entry** (one step): every callee entry, before its first instruction: call, call_indirect, call_ref, the tail calls return_call*, host callees, and the embedder's entry (but never a component's context.get or context.set, whose access every engine makes itself); before the call depth and the frame's stack charge are checked, so a call refused for its stack has cost its step, and a spent step budget traps before an exhausted stack.
 - **loop back-edge** (one step): every transfer of control to a loop label, whatever the instruction: br, br_if, br_table, br_on_null, br_on_non_null, br_on_cast, br_on_cast_fail, and a try_table catch clause.
-- **host return** (one step): every return from a host function, whatever it returned; an interrupt, and then a spent step budget, replaces its outcome.
+- **host return** (one step): every return from a host function, whatever it returned (a component's context.get or context.set runs none); an interrupt, and then a spent step budget, replaces its outcome.
 - **bulk granule** (one step): before every 65536 bytes of memory.fill, memory.copy, memory.init and instantiation's data copies, and every 4096 elements of table.fill, table.copy, table.init and instantiation's element copies and element item evaluation; for the arrays, before every 65536 bytes of numeric or packed elements, or 4096 reference elements, of array.new and array.new_default past one granule, array.new_data, array.new_elem, array.fill, array.copy, array.init_data and array.init_elem; copies visit their granules backwards when the destination is above the source.
 - **instantiation** (one step): on entry to instantiation, and before the start function when the module has one.
 - **unwind** (no step): every 4096 labels, catch clauses and frames an exception unwinds past.
@@ -2417,6 +2448,10 @@ then, and besides:
   with `CallRefusal::WouldWait`: the thread it would suspend is the one that is stopped. What it changed until
   then stays changed, but nothing it began reaches the guest later: a call of the host may go on, its result is dropped.
   The same holds where a trap of the component model ended the call, which then ends the call alone.
+  Where the guest stopped in a component that uses no `context.get` or `context.set`, a function that may reach another
+  one's is refused with `CallRefusal::NoThread`, before it runs: no thread is there whose slots, and so whose stack
+  pointer, it could use. Not seen is a way there through a function reference that a GC object or an exception holds, or
+  through guest code that a host function calls: such a call ends the process where it reaches a slot.
 - **`onStop()` runs on a fiber's stack** as a rule, the stopped thread's: `ComponentLimits::fiberHostReserveBytes`, 1 MiB
   unless set. At a breakpoint of a plain program all but some 11 KB of it is left, but a guest that nests calls through
   the host deeply takes nearly all, and past the end the process ends. So neither recurse deeply there nor keep large

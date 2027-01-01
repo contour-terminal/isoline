@@ -431,6 +431,53 @@ interleaved rounds after two warm-ups): compile time unchanged, a median of 1'01
 (`f7dca180` and the merge `dfcfae0b`; the fastest runs 1'009.3 and 1'005.6 ms, +0.4 %); its object 0.67 % larger,
 4'834'547 bytes against 4'802'542, with every byte of the code before it master's.
 
+### Context slots, inline (issue #576, 2026-12-30)
+
+Compiled code reads and writes a component's context slots inline ([compiler.md](compiler.md#context-slots-inline)).
+Nanoseconds per iteration of the loops of `benchmarks/component/context-slots/`, on the M1 Max, by `measure.py run
+--benchmark context-slots --runs 15`, Release (Apple Clang) at `cbf44c310`, against Wasmtime 50.0.3 with epoch
+interruption on; both engines with explicit bounds checks and no guard pages, not pinned:
+
+| loop | before (`528d4166f`) | Isoline, component | Isoline, core module | Wasmtime, component | judged against | ratio | bar |
+|---|---:|---:|---:|---:|---|---:|---|
+| get | 46.70 | 0.47 | | 0.32 | Wasmtime | 1.50 | below 1.00: **missed** |
+| getset | 92.55 | 0.54 | | 0.32 | Wasmtime | 1.70 | below 1.00: **missed** |
+| sqrt | 4.99 | 5.11 | 5.12 | 5.61 | | | the control |
+| sin | 331.69 | 11.58 | 12.04 | 12.11 | the core module | 0.96 | at most 1.10: held |
+| malloc + free | 385.89 | 16.71 | 16.72 | 27.47 | the core module | 1.00 | at most 1.10: held |
+
+Every A/A spread was below 1.5 %; the load average was 10 before and after, with 73 % of the processor idle. A second
+series, with every spread below 0.7 %, gave the same ratios within 0.003.
+
+Instructions and cycles per iteration, by macOS's retired-instruction counter (`/usr/bin/time -l`, the difference of two
+counts of iterations, median of 5 pairs), not by callgrind:
+
+| loop | Isoline, component | Isoline, core module | Wasmtime, component |
+|---|---:|---:|---:|
+| get | 8.0 / 1.51 | | 7.0 / 1.01 |
+| getset | 9.0 / 1.71 | | 8.0 / 1.01 |
+| sqrt | 5.8 / 16.1 | 5.8 / 16.1 | 7.3 / 17.5 |
+| sin | 261.0 / 35.6 | 272.0 / 36.7 | 244.6 / 36.9 |
+| malloc + free | 285.8 / 52.5 | 274.0 / 52.6 | 356.0 / 86.6 |
+
+- **`get` and `getset` miss their bars by the loop, not by the access**, which is one instruction in either engine. The
+  loop's back edge polls with 4 instructions against Wasmtime's 3 ([compiler.md](compiler.md#the-poll-fast-path)): it
+  tests an interrupt flag and a step countdown, Wasmtime one epoch. That poll is the next step of #576.
+- **`sin` is faster than in the core module**, whose stack pointer is a global: three loads to read it, a store and two
+  loads to write it.
+- **A switch between component threads now copies the slots.** Two threads that take turns through `thread.yield`, a
+  turn of each: 804 to 808 ns before (`2c42a6d8f`, host calls that charge nothing) and 812 to 816 after, about 0.9 % or
+  81 instructions for its four changes of the innermost thread. Where each turn also writes and reads a slot, it takes
+  859 to 861 ns before and 807 to 817 after. The guest and the script of these figures are not in the repository; they
+  are timed as above, on a component whose two threads each run a loop of `thread.yield`.
+
+`measure.py check` counts the same loops under callgrind, and fails where the component's `sin` or `malloc` + `free`
+takes more than 1.10 times the core module's instructions. No count is pinned yet
+(`contextSlots` in `benchmarks/component/baseline-instructions.json`): callgrind does not run on macOS, and `check`
+prints the counts to pin where it does. It cannot see a loop that became slower at the same count: on arm64, a get by
+`ldr w` in place of `ldr x` makes `getset` four times slower and changes no count. Only `run`, which times, shows that.
+x86-64 is not measured.
+
 ### Context slots (issue #576, 2026-12-29): the baseline, before inline access
 
 wasi-sdk 34 keeps the C stack pointer of `wasm32-wasip3` in context slot 0, so every function with a stack frame calls

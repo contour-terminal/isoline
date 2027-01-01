@@ -11,6 +11,7 @@
 #include <string>
 #include <string_view>
 #include <variant>
+#include <vector>
 
 #include <isoline/Features.hpp>
 #include <isoline/api/EngineIdentity.hpp>
@@ -21,6 +22,7 @@
 #include <isoline/execution/CodeMemory.hpp>
 #include <isoline/meta/EnumRows.hpp>
 #include <isoline/object/PayloadError.hpp>
+#include <isoline/runtime/ContextSlot.hpp>
 #include <isoline/runtime/ModuleCode.hpp>
 #include <isoline/validate/ValidationError.hpp>
 
@@ -308,6 +310,8 @@ enum class PrecompiledRefusal : uint8_t
     /// A proof of validation (Engine::precompileWithProof()) of another module than the object's, or of an
     /// engine of another identity or other load limits than the loading one's.
     ValidationProofMismatch,
+    /// Code compiled for another list of context slot imports than the one asked for.
+    ContextSlotsMismatch,
 };
 
 /// One row of PrecompiledRefusalTable: a refusal, and how messages name it.
@@ -344,10 +348,12 @@ inline constexpr auto PrecompiledRefusalTable = std::to_array<PrecompiledRefusal
       .text = "guard-page code needs a fault handler the engine lacks" },
     { .reason = PrecompiledRefusal::ValidationProofMismatch,
       .text = "the proof of validation is of another module or engine" },
+    { .reason = PrecompiledRefusal::ContextSlotsMismatch,
+      .text = "the code was compiled for other context slot imports" },
 });
 
 /// The last PrecompiledRefusal enumerator; it must name whichever enumerator is listed last above.
-inline constexpr auto LastPrecompiledRefusal = PrecompiledRefusal::ValidationProofMismatch;
+inline constexpr auto LastPrecompiledRefusal = PrecompiledRefusal::ContextSlotsMismatch;
 
 static_assert(
     meta::firstMisplacedRow<LastPrecompiledRefusal>(PrecompiledRefusalTable, &PrecompiledRefusalRow::reason)
@@ -374,9 +380,20 @@ struct PrecompiledRefused
     bool operator==(PrecompiledRefused const&) const = default;
 };
 
+/// A list of context slot imports that does not fit the module it was given with (Engine::load(),
+/// Engine::precompileWithProof()): out of order, with a function twice, or naming anything but a function
+/// import of its access's type. The caller's mistake, not the module's: a cache that handed out another
+/// module's bytes, say.
+struct ContextSlotImportsRefused
+{
+    /// All such refusals are equal.
+    bool operator==(ContextSlotImportsRefused const&) const = default;
+};
+
 /// Why Engine::load() refused a module: too large to decode, the host out of memory, malformed, invalid,
-/// too large to lower or to compile, refused by the compiler, or not runnable by the engine on this host; and
-/// why Engine::precompile() or Engine::loadPrecompiled() refused precompiled code.
+/// too large to lower or to compile, refused by the compiler, not runnable by the engine on this host, or
+/// given with context slot imports that are not its own; and why Engine::precompile() or
+/// Engine::loadPrecompiled() refused precompiled code.
 using LoadError = std::variant<ModuleTooLarge,
                                HostMemoryExhausted,
                                DecodeError,
@@ -384,7 +401,8 @@ using LoadError = std::variant<ModuleTooLarge,
                                CompileLimitExceeded,
                                CompileRefused,
                                EngineUnavailable,
-                               PrecompiledRefused>;
+                               PrecompiledRefused,
+                               ContextSlotImportsRefused>;
 
 /// Whether @p error refuses a module only for an implementation limit rather than for being malformed or
 /// invalid, which no limits change. Raising LoadLimits lifts ModuleTooLarge, a decode or validation limit,
@@ -445,10 +463,12 @@ class Module
     /// @param code What the engine made of @p validated to run it: the interpreter's lowered module, the
     ///             compiled engine's sealed code; null for the reference engine, which runs the validated
     ///             module itself.
+    /// @param contextSlots The context slot imports it was loaded with (contextSlots()).
     Module(Key key,
            std::shared_ptr<validate::ValidatedModule const> validated,
            EngineIdentity const& engine,
-           std::shared_ptr<runtime::ModuleCode const> code);
+           std::shared_ptr<runtime::ModuleCode const> code,
+           std::vector<runtime::ContextSlotImport> contextSlots);
 
     /// A copy, sharing this module's contents.
     ///
@@ -505,6 +525,14 @@ class Module
     /// Deleted: the identity of a temporary module would dangle at the end of the expression.
     [[nodiscard]] EngineIdentity const& engine() const&& = delete;
 
+    /// The function imports it was loaded with as context slot accesses (Engine::load()): what the compiled
+    /// engine's code relies on, and any other engine only records.
+    /// @return The list, empty for a module loaded alone; valid while any copy of this module lives.
+    [[nodiscard]] std::span<runtime::ContextSlotImport const> contextSlots() const& noexcept;
+
+    /// Deleted: the list of a temporary module would dangle at the end of the expression.
+    [[nodiscard]] std::span<runtime::ContextSlotImport const> contextSlots() const&& = delete;
+
     /// What its engine made of it to run it, which every store instantiating it shares: lowered, or
     /// compiled and sealed, once, when it was loaded.
     /// @return The interpreter's lowered module, the compiled engine's execution::CompiledModuleCode; null
@@ -529,11 +557,13 @@ class Module
     /// @param validated The module (checked: not null).
     /// @param engine The identity of the engine that loaded it.
     /// @param code What the engine made of @p validated to run it; null for the reference engine.
+    /// @param contextSlots The context slot imports it was loaded with.
     /// @return What every copy of the Module shares.
     [[nodiscard]] static std::shared_ptr<Contents const> describe(
         std::shared_ptr<validate::ValidatedModule const> validated,
         EngineIdentity const& engine,
-        std::shared_ptr<runtime::ModuleCode const> code);
+        std::shared_ptr<runtime::ModuleCode const> code,
+        std::vector<runtime::ContextSlotImport> contextSlots);
 
     /// The validated module it describes, which a Store instantiates and a debugger's CodeMap reads.
     /// @return The validated module, shared with every copy of this one.

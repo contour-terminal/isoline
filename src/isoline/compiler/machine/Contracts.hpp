@@ -497,6 +497,21 @@ template <typename Enum, std::size_t N>
     return true;
 }
 
+/// The most operands a trap site has, the step countdown it may store last among them: what a Writer's
+/// emitTrap() holds one in.
+/// @param contracts The target's contracts, in Pseudo order.
+/// @return Their number.
+template <std::size_t N>
+[[nodiscard]] consteval std::size_t mostTrapSiteOperandsOf(
+    std::array<PseudoContract, N> const& contracts) noexcept
+{
+    auto most = std::size_t { 0 };
+    for (auto const& contract: contracts)
+        if (contract.traps == ContractTraps::TrapSite && contract.countdown == ContractCountdown::Stores)
+            most = std::max(most, contract.operands.count);
+    return most;
+}
+
 /// Every pseudo-instruction's constraints under the host convention @p Host, derived from @p Contracts at
 /// build time: one span per contract, in their order, into one array of exactly their rows.
 /// @tparam Contracts The target's contracts, in Pseudo order.

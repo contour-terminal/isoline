@@ -750,7 +750,7 @@ namespace
             bounds.layout.value_or(runtime::MemoryLayout {}),
         };
         auto const compiler = compiler::Compiler { config, target, arena, cancellation };
-        auto compiled = compiler.compile(module);
+        auto compiled = compiler.compile(module, {});
         if (!compiled)
             return std::unexpected { refusalOf(compiled.error(), config.target.architecture) };
         auto sealed = execution::CompiledModuleCode::create(

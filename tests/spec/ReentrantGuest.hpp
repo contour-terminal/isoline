@@ -97,9 +97,9 @@ class ReentrantGuest
                                                             binary::InstructionOffsets::Recorded);
         REQUIRE(module.has_value());
         auto const code =
-            isReference
-                ? api::engines::CodeOutcome { nullptr }
-                : engine.row->code(**module, _config, _config.identity(), compiler::CompileCancellation {});
+            isReference ? api::engines::CodeOutcome { nullptr }
+                        : engine.row->code(
+                              **module, {}, _config, _config.identity(), compiler::CompileCancellation {});
         REQUIRE(code.has_value());
         if (_stepped)
             _stepped->prepare(*module, *code);

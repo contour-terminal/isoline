@@ -149,22 +149,26 @@ namespace
     constexpr auto MaxStructSize = std::size_t { 4096 };
 } // namespace
 
-auto precompileWithProof(api::Engine const& engine, std::span<std::byte const> bytes)
+auto precompileWithProof(api::Engine const& engine,
+                         std::span<std::byte const> bytes,
+                         std::span<runtime::ContextSlotImport const> contextSlots)
     -> std::expected<api::PrecompiledModule, api::LoadError>
 {
-    return engine.precompileWithProof(bytes);
+    return engine.precompileWithProof(bytes, contextSlots);
 }
 
 auto loadCached(std::shared_ptr<EngineState const> const& engine,
                 isoline_cache_t& cache,
                 std::span<std::byte const> bytes,
+                std::span<runtime::ContextSlotImport const> contextSlots,
                 Precompile const& precompile) -> std::expected<SharedModule, isoline_error_t*>
 {
     auto const& compiler = engine->engine;
     if (!keepsModuleBytes(*engine))
     {
         // No compiled code to keep: loaded as isoline_module_new() loads it.
-        auto module = loadModule(compiler, reinterpret_cast<uint8_t const*>(bytes.data()), bytes.size());
+        auto module =
+            loadModule(compiler, reinterpret_cast<uint8_t const*>(bytes.data()), bytes.size(), contextSlots);
         if (!module)
             return std::unexpected { module.error() };
         return shareModule(*module, engine, bytes);
@@ -173,7 +177,9 @@ auto loadCached(std::shared_ptr<EngineState const> const& engine,
     if (auto const limit = compiler.config().load.maxModuleBytes; bytes.size() > limit)
         return std::unexpected { makeError(api::ModuleTooLarge { .bytes = bytes.size(), .limit = limit }) };
     auto const identity = compiler.identity();
-    auto const source = cache::CoreModuleSource { .moduleHash = cache::hashModule(bytes) };
+    auto const source =
+        cache::CoreModuleSource { .moduleHash = cache::hashModule(bytes),
+                                  .contextSlots = { contextSlots.begin(), contextSlots.end() } };
     auto found = [&] {
         auto const guard = std::scoped_lock { cache.lock };
         return driveCache(cache, cache.cache->lookup(cache.cache->keyFor(source, identity)));
@@ -181,10 +187,10 @@ auto loadCached(std::shared_ptr<EngineState const> const& engine,
     if (!found)
         return std::unexpected { driveError(found.error()) };
     if (auto const* const hit = std::get_if<cache::VerifiedObject>(&*found))
-        // An entry the engine refuses (the key binds build, identity and module: a defect) is a miss.
-        if (auto loaded = compiler.loadPrecompiled(*hit, {}); loaded)
+        // An entry the engine refuses (the key binds build, identity, module and list: a defect) is a miss.
+        if (auto loaded = compiler.loadPrecompiled(*hit, {}, contextSlots); loaded)
             return shareModule(*loaded, engine, bytes);
-    auto precompiled = precompile(compiler, bytes);
+    auto precompiled = precompile(compiler, bytes, contextSlots);
     if (!precompiled)
         return std::unexpected { makeError(precompiled.error()) };
     auto contents = cache::ObjectContents { .source = source,
@@ -194,7 +200,8 @@ auto loadCached(std::shared_ptr<EngineState const> const& engine,
     if (!cache.cache->canSeal(contents))
     {
         // An object past every reader's limit is no entry: compiled again, for this load alone.
-        auto module = loadModule(compiler, reinterpret_cast<uint8_t const*>(bytes.data()), bytes.size());
+        auto module =
+            loadModule(compiler, reinterpret_cast<uint8_t const*>(bytes.data()), bytes.size(), contextSlots);
         if (!module)
             return std::unexpected { module.error() }; // uncovered(oversize-object-refused)
         return shareModule(*module, engine, bytes);
@@ -202,7 +209,7 @@ auto loadCached(std::shared_ptr<EngineState const> const& engine,
     auto sealed = cache.cache->seal(std::move(contents));
     // Loaded before it is stored, so that only what the engine accepts is kept; the proof spares the load a
     // second validation of the module the precompile validated.
-    auto loaded = compiler.loadPrecompiled(sealed, precompiled->proof, {});
+    auto loaded = compiler.loadPrecompiled(sealed, precompiled->proof, {}, contextSlots);
     if (!loaded)
         return std::unexpected { makeError(loaded.error()) }; // uncovered(load-refused-after-compile)
     // A store the storage refuses is a statistic (store_failures), never the load's failure; so is a store
@@ -327,7 +334,7 @@ isoline_error_t* ISOLINE_CALL isoline_module_new_cached(wasm_engine_t* engine,
             if (engine == nullptr || cache == nullptr || outModule == nullptr
                 || (bytes == nullptr && size != 0))
                 return invalid("isoline_module_new_cached: an argument is NULL");
-            auto module = detail::loadCached(engine->state, *cache, detail::bytesOf(bytes, size));
+            auto module = detail::loadCached(engine->state, *cache, detail::bytesOf(bytes, size), {});
             if (!module)
                 return module.error();
             *outModule = std::make_unique<wasm_module_t>(*std::move(module)).release();

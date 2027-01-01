@@ -143,9 +143,9 @@ class Cache
 
     /// Whether seal() accepts @p contents: some reader, the default limits' or the configured ones', would
     /// accept the object. A caller whose contents come from outside asks first, since sealing what no
-    /// reader accepts is a contract violation. Pure. It judges sizes alone: that @p contents' source matches
-    /// its module bytes is a separate precondition of seal(), which the caller keeps by deriving the source
-    /// from those bytes.
+    /// reader accepts is a contract violation. Pure. It judges what fitsWithin() does: that @p contents'
+    /// source matches its module bytes is a separate precondition of seal(), which the caller keeps by
+    /// deriving the source from those bytes.
     /// @param contents What would be sealed.
     /// @return Whether seal() may be called with it.
     [[nodiscard]] bool canSeal(ObjectContents const& contents) const;

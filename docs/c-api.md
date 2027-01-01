@@ -1108,6 +1108,7 @@ Reported with `ISOLINE_ERROR_PRECOMPILED_REFUSED`.
 | 12 | `MissingCpuFeatures` |
 | 13 | `FaultHandlerMissing` |
 | 14 | `ValidationProofMismatch` |
+| 15 | `ContextSlotsMismatch` |
 
 <a id="details-keyerror"></a>
 ### Details: KeyError

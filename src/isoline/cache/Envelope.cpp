@@ -19,6 +19,7 @@
 #include <vector>
 
 #include <isoline/cache/IdentityEncoding.hpp>
+#include <isoline/cache/detail/ContextSlotEncoding.hpp>
 #include <isoline/cache/detail/EnvelopeSeams.hpp>
 #include <isoline/cache/detail/ParseObject.hpp>
 
@@ -67,12 +68,15 @@ namespace
     /// the width of its field (ObjectLimits' caps are no wider than the fields).
     [[nodiscard]] bool fitsTheLimits(ObjectLimits const& limits,
                                      std::size_t identityBytes,
+                                     std::size_t contextSlotBytes,
                                      std::size_t moduleBytes,
                                      std::size_t payloadBytes) noexcept
     {
-        return identityBytes <= limits.maxIdentityBytes && moduleBytes <= limits.maxModuleBytes
-               && payloadBytes <= limits.maxObjectBytes
-               && EnvelopeOverheadBytes + identityBytes + moduleBytes + payloadBytes <= limits.maxObjectBytes;
+        return identityBytes <= limits.maxIdentityBytes
+               && contextSlotBytes <= std::numeric_limits<std::uint32_t>::max()
+               && moduleBytes <= limits.maxModuleBytes && payloadBytes <= limits.maxObjectBytes
+               && EnvelopeOverheadBytes + identityBytes + contextSlotBytes + moduleBytes + payloadBytes
+                      <= limits.maxObjectBytes;
     }
 
     /// Writes @p value into @p field of @p out, little-endian.
@@ -108,6 +112,28 @@ namespace
         if (auto const* const core = std::get_if<CoreModuleSource>(&source))
             return core->moduleHash;
         return std::get<EmbeddedCoreModuleSource>(source).componentHash;
+    }
+
+    /// @return The context slot imports a source names: none for an embedded core module.
+    [[nodiscard]] std::span<runtime::ContextSlotImport const> contextSlotsOf(
+        ModuleSource const& source) noexcept
+    {
+        if (auto const* const core = std::get_if<CoreModuleSource>(&source))
+            return core->contextSlots;
+        return {};
+    }
+
+    /// @return The bytes the context slot imports of @p source take in an envelope.
+    [[nodiscard]] std::size_t contextSlotBytesOf(ModuleSource const& source) noexcept
+    {
+        return contextSlotsOf(source).size() * detail::ContextSlotImportBytes;
+    }
+
+    /// @return Whether a reader accepts the context slot imports of @p source.
+    [[nodiscard]] bool hasReadableContextSlots(ModuleSource const& source)
+    {
+        return detail::decodeContextSlotImports(detail::encodeContextSlotImports(contextSlotsOf(source)))
+            .has_value();
     }
 
     /// @return The ordinal a source names its module by: 0 for a core module.
@@ -147,9 +173,10 @@ namespace
     /// The variable-length parts' lengths, as the header states them.
     struct Lengths
     {
-        std::uint64_t identity; ///< I.
-        std::uint64_t module;   ///< M.
-        std::uint64_t payload;  ///< P.
+        std::uint64_t identity;     ///< I.
+        std::uint64_t contextSlots; ///< S.
+        std::uint64_t module;       ///< M.
+        std::uint64_t payload;      ///< P.
     };
 
     /// @return The stated lengths, each within its cap and summing, with the fixed fields and the MAC, to
@@ -160,6 +187,7 @@ namespace
     {
         auto const lengths = Lengths {
             .identity = readNumber(bytes, EnvelopeField::IdentityLength),
+            .contextSlots = readNumber(bytes, EnvelopeField::ContextSlotsLength),
             .module = readNumber(bytes, EnvelopeField::ModuleLength),
             .payload = readNumber(bytes, EnvelopeField::PayloadLength),
         };
@@ -167,7 +195,7 @@ namespace
             || lengths.payload > limits.maxObjectBytes)
             return std::unexpected { ObjectError::LengthMismatch };
         auto total = std::uint64_t { EnvelopeOverheadBytes } + lengths.identity;
-        for (auto const length: { lengths.module, lengths.payload })
+        for (auto const length: { lengths.contextSlots, lengths.module, lengths.payload })
         {
             if (length > std::numeric_limits<std::uint64_t>::max() - total)
                 return std::unexpected { ObjectError::LengthMismatch };
@@ -180,11 +208,14 @@ namespace
         return lengths;
     }
 
-    /// @return The source the header names: kind 0 a core module, which has module bytes and ordinal 0; kind
-    /// 1 an
-    ///         embedded core module, which has none. BadSource for any other kind or combination.
-    [[nodiscard]] std::expected<ModuleSource, ObjectError> decodeSource(std::span<std::byte const> bytes,
-                                                                        Lengths const& lengths) noexcept
+    /// @param bytes The object.
+    /// @param lengths Its parts' lengths.
+    /// @param contextSlots The bytes of its context slot imports.
+    /// @return The source the object names: kind 0 a core module, which has module bytes and ordinal 0; kind
+    ///         1 an embedded core module, which has neither module bytes nor context slot imports. BadSource
+    ///         for any other kind or combination; or what decodeContextSlotImports() refuses.
+    [[nodiscard]] std::expected<ModuleSource, ObjectError> decodeSource(
+        std::span<std::byte const> bytes, Lengths const& lengths, std::span<std::byte const> contextSlots)
     {
         auto const hash = readDigest(bytes, EnvelopeField::SourceHash);
         auto const ordinal = readNumber(bytes, EnvelopeField::Ordinal);
@@ -193,9 +224,13 @@ namespace
             case CoreModuleKind:
                 if (lengths.module == 0 || ordinal != 0)
                     return std::unexpected { ObjectError::BadSource };
-                return CoreModuleSource { .moduleHash = hash };
+                return detail::decodeContextSlotImports(contextSlots)
+                    .transform([&](std::vector<runtime::ContextSlotImport> imports) {
+                        return ModuleSource { CoreModuleSource { .moduleHash = hash,
+                                                                 .contextSlots = std::move(imports) } };
+                    });
             case EmbeddedCoreModuleKind:
-                if (lengths.module != 0)
+                if (lengths.module != 0 || lengths.contextSlots != 0)
                     return std::unexpected { ObjectError::BadSource };
                 return EmbeddedCoreModuleSource { .componentHash = hash,
                                                   .ordinal = static_cast<std::uint32_t>(ordinal) };
@@ -218,17 +253,18 @@ namespace detail
         auto const lengths = checkLengths(bytes, limits);
         if (!lengths)
             return std::unexpected { lengths.error() };
-        auto source = decodeSource(bytes, *lengths);
-        if (!source)
-            return std::unexpected { source.error() };
-
         // The lengths sum to the size, so every part lies within the bytes.
         auto const body = bytes.subspan(EnvelopeHeaderBytes, bytes.size() - EnvelopeOverheadBytes);
         auto const identityBytes = body.first(static_cast<std::size_t>(lengths->identity));
-        auto const moduleBytes =
-            body.subspan(identityBytes.size(), static_cast<std::size_t>(lengths->module));
+        auto const contextSlots =
+            body.subspan(identityBytes.size(), static_cast<std::size_t>(lengths->contextSlots));
+        auto const moduleBytes = body.subspan(identityBytes.size() + contextSlots.size(),
+                                              static_cast<std::size_t>(lengths->module));
         auto const payload = body.last(static_cast<std::size_t>(lengths->payload));
 
+        auto source = decodeSource(bytes, *lengths, contextSlots);
+        if (!source)
+            return std::unexpected { source.error() };
         auto identity = decode(identityBytes);
         if (!identity)
             return std::unexpected { identity.error() };
@@ -240,7 +276,7 @@ namespace detail
         return ObjectView {
             .key = CacheKey { .value = readDigest(bytes, EnvelopeField::CacheKey) },
             .keyId = keyId,
-            .source = *source,
+            .source = std::move(*source),
             .build = BuildIdentity { .value = readDigest(bytes, EnvelopeField::BuildIdentity) },
             .identity = *identity,
             .moduleBytes = moduleBytes,
@@ -267,9 +303,16 @@ namespace detail
         Require(isCanonicalIdentity(contents.identity));
 
         auto const identity = encodeIdentity(contents.identity);
+        auto const contextSlots = encodeContextSlotImports(contextSlotsOf(contents.source));
+        // Nor would a verifier accept a list that is not one.
+        Require(hasReadableContextSlots(contents.source));
         // Encode inputs are trusted, so an object no verifier of these limits would accept is a bug of the
         // caller's. The limits also keep each length within its field.
-        Require(fitsTheLimits(limits, identity.size(), contents.moduleBytes.size(), contents.payload.size()));
+        Require(fitsTheLimits(limits,
+                              identity.size(),
+                              contextSlots.size(),
+                              contents.moduleBytes.size(),
+                              contents.payload.size()));
         auto const keyId = key.id();
         auto const cacheKey = deriveKey(keyId, contents.source, build, contents.identity);
 
@@ -286,33 +329,35 @@ namespace detail
         writeBytes(header, EnvelopeField::SourceHash, sourceHashOf(contents.source));
         writeBytes(header, EnvelopeField::BuildIdentity, build.value);
         writeNumber(header, EnvelopeField::IdentityLength, identity.size());
+        writeNumber(header, EnvelopeField::ContextSlotsLength, contextSlots.size());
         writeNumber(header, EnvelopeField::ModuleLength, contents.moduleBytes.size());
         writeNumber(header, EnvelopeField::PayloadLength, contents.payload.size());
 
         auto bytes = std::vector<std::byte> {};
-        bytes.reserve(EnvelopeOverheadBytes + identity.size() + contents.moduleBytes.size()
-                      + contents.payload.size());
+        bytes.reserve(EnvelopeOverheadBytes + identity.size() + contextSlots.size()
+                      + contents.moduleBytes.size() + contents.payload.size());
         bytes.insert(bytes.end(), header.begin(), header.end());
         bytes.insert(bytes.end(), identity.begin(), identity.end());
+        bytes.insert(bytes.end(), contextSlots.begin(), contextSlots.end());
         bytes.insert(bytes.end(), contents.moduleBytes.begin(), contents.moduleBytes.end());
         bytes.insert(bytes.end(), contents.payload.begin(), contents.payload.end());
         auto const mac = key.authenticate(bytes);
         bytes.insert(bytes.end(), mac.begin(), mac.end());
 
         auto const out = std::span<std::byte const> { bytes };
-        auto const moduleAt = out.subspan(EnvelopeHeaderBytes + identity.size());
+        auto const moduleAt = out.subspan(EnvelopeHeaderBytes + identity.size() + contextSlots.size());
         auto const payloadAt = moduleAt.subspan(contents.moduleBytes.size());
 
-        auto const view = ObjectView {
+        auto view = ObjectView {
             .key = cacheKey,
             .keyId = keyId,
-            .source = contents.source,
+            .source = std::move(contents.source),
             .build = build,
             .identity = contents.identity,
             .moduleBytes = moduleAt.first(contents.moduleBytes.size()),
             .payload = payloadAt.first(contents.payload.size()),
         };
-        return VerifiedObjectAccess::make(std::move(bytes), view);
+        return VerifiedObjectAccess::make(std::move(bytes), std::move(view));
     }
 
     std::expected<VerifiedObject, ObjectError> verifyObject(MacKey const& key,
@@ -334,7 +379,7 @@ namespace detail
         if (!view)
             return std::unexpected { view.error() };
         // A moved vector keeps its buffer, so the view's spans stay within it.
-        return VerifiedObjectAccess::make(std::move(bytes), *view);
+        return VerifiedObjectAccess::make(std::move(bytes), std::move(*view));
     }
 } // namespace detail
 
@@ -351,17 +396,20 @@ VerifiedObject sealObject(MacKey const& key, ObjectContents contents, ObjectLimi
 bool fitsWithin(VerifiedObject const& object, ObjectLimits const& limits) noexcept
 {
     auto const& view = object.view();
-    auto const identityBytes =
-        object.bytes().size() - EnvelopeOverheadBytes - view.moduleBytes.size() - view.payload.size();
+    auto const contextSlotBytes = contextSlotBytesOf(view.source);
+    auto const identityBytes = object.bytes().size() - EnvelopeOverheadBytes - contextSlotBytes
+                               - view.moduleBytes.size() - view.payload.size();
     // The parts and the overhead sum to the object's size, which fitsTheLimits() holds to maxObjectBytes.
-    return fitsTheLimits(limits, identityBytes, view.moduleBytes.size(), view.payload.size());
+    return fitsTheLimits(
+        limits, identityBytes, contextSlotBytes, view.moduleBytes.size(), view.payload.size());
 }
 
 bool fitsWithin(ObjectContents const& contents, ObjectLimits const& limits)
 {
-    return isCanonicalIdentity(contents.identity)
+    return isCanonicalIdentity(contents.identity) && hasReadableContextSlots(contents.source)
            && fitsTheLimits(limits,
                             encodeIdentity(contents.identity).size(),
+                            contextSlotBytesOf(contents.source),
                             contents.moduleBytes.size(),
                             contents.payload.size());
 }
@@ -372,8 +420,10 @@ bool isTorn(std::span<std::byte const> bytes) noexcept
     if (bytes.size() < EnvelopeOverheadBytes)
         return false;
     auto total = std::uint64_t { EnvelopeOverheadBytes };
-    for (auto const field:
-         { EnvelopeField::IdentityLength, EnvelopeField::ModuleLength, EnvelopeField::PayloadLength })
+    for (auto const field: { EnvelopeField::IdentityLength,
+                             EnvelopeField::ContextSlotsLength,
+                             EnvelopeField::ModuleLength,
+                             EnvelopeField::PayloadLength })
     {
         auto const length = readNumber(bytes, field);
         if (length > std::numeric_limits<std::uint64_t>::max() - total)
@@ -400,7 +450,7 @@ std::expected<TrustedChannelObject, ObjectError> acceptFromTrustedChannel(std::v
     if (!view)
         return std::unexpected { view.error() };
     // A moved vector keeps its buffer, so the view's spans stay within it.
-    return TrustedChannelObject { std::move(bytes), *view };
+    return TrustedChannelObject { std::move(bytes), std::move(*view) };
 }
 
 } // namespace isoline::cache

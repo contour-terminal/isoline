@@ -73,7 +73,8 @@ struct StoreLimits
     /// A Wasm frame costs validate::ValidatedModule::frameCost(), params + locals + its most operands +
     /// its deepest label nesting + 1, and a host frame hostFrameCost(), params + results + 1: static
     /// costs, so the call that exhausts the stack is the same in every engine (the deterministic stack
-    /// limit). The + 1 charges a frame that holds nothing, so that (func $r (call $r)) is not free.
+    /// limit). The + 1 charges a frame that holds nothing, so that (func $r (call $r)) is not free. A
+    /// component's context.get or context.set has no frame in any engine, and costs neither this nor a step.
     ///
     /// The order at a callee entry is part of that contract: first the FunctionEntry poll (the
     /// interrupt, then one step), then, for a Wasm callee, the depth (maxCallDepth), then this charge.

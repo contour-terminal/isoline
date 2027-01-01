@@ -335,14 +335,16 @@ TEST_CASE("Cache.missCompilesOnce", "[c-api][cache]")
     auto* const engine = compiledEngine();
     auto compiles = 0;
     auto const counting =
-        detail::Precompile { [&](isoline::api::Engine const& compiler, std::span<std::byte const> bytes) {
+        detail::Precompile { [&](isoline::api::Engine const& compiler,
+                                 std::span<std::byte const> bytes,
+                                 std::span<isoline::runtime::ContextSlotImport const> contextSlots) {
             ++compiles;
-            return compiler.precompileWithProof(bytes);
+            return compiler.precompileWithProof(bytes, contextSlots);
         } };
     auto const bytes = std::as_bytes(std::span { AnswerModule });
     for (auto const expected: { 1, 1, 1 })
     {
-        auto loaded = detail::loadCached(engine->state, *cache, bytes, counting);
+        auto loaded = detail::loadCached(engine->state, *cache, bytes, {}, counting);
         REQUIRE(loaded.has_value());
         CHECK(compiles == expected);
     }

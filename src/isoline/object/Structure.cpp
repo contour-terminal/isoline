@@ -35,10 +35,12 @@
 #include <isoline/compiler/machine/TargetTable.hpp>
 #include <isoline/compiler/machine/VectorConstantPool.hpp>
 #include <isoline/compiler/translation/TailCalls.hpp>
+#include <isoline/compiler/translation/Translator.hpp>
 #include <isoline/meta/Check.hpp>
 #include <isoline/meta/EnumRows.hpp>
 #include <isoline/object/RegisterFiles.hpp>
 #include <isoline/platform/UnwindRegistration.hpp>
+#include <isoline/runtime/ContextSlot.hpp>
 
 namespace isoline::object
 {
@@ -1300,6 +1302,20 @@ namespace
         return {};
     }
 
+    /// The context slot imports the code relies on ascend strictly by function, and each is a function import
+    /// of the module's whose type is its access's.
+    [[nodiscard]] Checked checkContextSlots(StructureSubject const& subject)
+    {
+        auto const& imports = subject.code.contextSlots;
+        if (std::ranges::adjacent_find(
+                imports, std::ranges::greater_equal {}, &runtime::ContextSlotImport::function)
+            != imports.end())
+            return std::unexpected { PayloadError::NotAscending };
+        if (!compiler::translation::areContextSlotImports(subject.module.module(), imports))
+            return std::unexpected { PayloadError::ValueMismatch };
+        return {};
+    }
+
     /// Every rule, in the order they run: counts and offsets first, which the later rules index by.
     constexpr auto StructureRules = std::to_array<StructureRule>({
         { .name = "function-offsets", .check = &checkFunctionOffsets },
@@ -1321,6 +1337,7 @@ namespace
         { .name = "handlers", .check = &checkHandlers },
         { .name = "stack-maps", .check = &checkStackMaps },
         { .name = "exception-sites", .check = &checkExceptionSites },
+        { .name = "context-slots", .check = &checkContextSlots },
     });
 } // namespace
 

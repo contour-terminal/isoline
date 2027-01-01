@@ -31,6 +31,7 @@
 #include <isoline/api/Store.hpp>
 #include <isoline/api/Types.hpp>
 #include <isoline/compiler/CompilerFeatureTable.hpp>
+#include <isoline/compiler/StackMaps.hpp>
 #include <isoline/component/Features.hpp>
 #include <isoline/component/Limits.hpp>
 #include <isoline/component/api/Component.hpp>
@@ -45,7 +46,9 @@
 #include <isoline/component/text/ComponentReader.hpp>
 #include <isoline/component/validate/Validator.hpp>
 #include <isoline/execution/CompiledExecutor.hpp>
+#include <isoline/execution/CompiledModuleCode.hpp>
 #include <isoline/execution/CpuFeatureProbe.hpp>
+#include <isoline/runtime/testing/ContextSlotSample.hpp>
 #include <isoline/text/SExpression.hpp>
 #include <isoline/text/TextError.hpp>
 #include <isoline/text/TextLimits.hpp>
@@ -290,6 +293,48 @@ class Harness
         FAIL("unreadable at " << pool.error().position.line << ":" << pool.error().position.column << ": "
                               << isoline::text::specMessage(pool.error()));
     return binary::encodeComponent(*pool);
+}
+
+/// The definitions of a core instance `$env` that gives a ContextSlotModule the current thread's context
+/// slot 0, as wit-component wires one: run() is then 42 on every thread, whose slots begin at zero.
+inline constexpr auto ContextSlotWiring = std::string_view { R"(
+  (core func $get (canon context.get i32 0))
+  (core func $set (canon context.set i32 0))
+  (core instance $env
+    (export "__wasm_get_stack_pointer" (func $get))
+    (export "__wasm_set_stack_pointer" (func $set))))" };
+
+/// A component that exports the run() of a ContextSlotModule, its core module of ordinal 0 unless @p wiring
+/// defines one.
+/// @param wiring The definitions of the core instance `$env` the program is instantiated with.
+/// @return The component's text.
+[[nodiscard]] inline std::string stackPointerComponent(std::string_view wiring = ContextSlotWiring)
+{
+    return std::format(R"((component{}
+  (core module $main{})
+  (core instance $m (instantiate $main (with "env" (instance $env))))
+  (func (export "run") (result u32) (canon lift (core func $m "run")))
+))",
+                       wiring,
+                       isoline::runtime::testing::ContextSlotModuleFields);
+}
+
+/// How many calls a function of a compiled module makes, of functions and of imports alike: its call sites,
+/// which the compiled engine records where exceptions are enabled, as they are by default. An access of a
+/// context slot made inline is none. A call of a runtime stub that is no call of the guest's, such as a
+/// poll's slow path, is not counted.
+/// @param module The module, of the compiled engine.
+/// @param codeIndex The function, by code index.
+/// @return Its call sites.
+[[nodiscard]] inline std::size_t compiledCallsIn(isoline::api::Module const& module, uint32_t codeIndex)
+{
+    auto const* const code = dynamic_cast<isoline::execution::CompiledModuleCode const*>(module.code().get());
+    REQUIRE(code != nullptr);
+    auto const& compiled = code->compiled();
+    REQUIRE(compiled.config.features.has(isoline::Feature::ExceptionHandling));
+    REQUIRE(codeIndex < compiled.functionOffsets.size());
+    return static_cast<std::size_t>(
+        std::ranges::count(compiled.exceptionSites, codeIndex, &isoline::compiler::ExceptionSite::codeIndex));
 }
 
 /// The options of a harness of the component model's async half (WASI 0.3's features and the stackful form)

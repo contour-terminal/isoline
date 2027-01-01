@@ -5,6 +5,7 @@
 #include <core/Sha256.hpp>
 #include <core/Utils.hpp>
 
+#include <algorithm>
 #include <array>
 #include <cstddef>
 #include <cstdint>
@@ -19,8 +20,10 @@
 
 #include <isoline/api/ExecutionEngines.hpp>
 #include <isoline/component/runtime/Calls.hpp>
+#include <isoline/component/runtime/ContextSlotImports.hpp>
 #include <isoline/component/runtime/Forwarding.hpp>
 #include <isoline/meta/Check.hpp>
+#include <isoline/runtime/ContextSlot.hpp>
 #include <isoline/validate/ValidatedModule.hpp>
 
 isoline::binary::Module const& isoline::api::ComponentRuntimeAccess::binaryOf(Module const& module) noexcept
@@ -43,9 +46,12 @@ struct Component::State
 };
 
 std::expected<isoline::api::Module, isoline::api::LoadError> EngineCoreModuleLoader::load(
-    CoreModuleKey, std::span<std::byte const> bytes) noexcept
+    CoreModuleKey,
+    std::span<std::byte const> bytes,
+    std::span<isoline::runtime::ContextSlotImport const> contextSlots) noexcept
 {
-    return _engine->load(bytes);
+    auto const cancellation = isoline::api::LoadCancellation {};
+    return _engine->load(bytes, contextSlots, cancellation);
 }
 
 std::expected<validate::CoreModuleShape, isoline::api::LoadError> EngineCoreModuleValidator::validate(
@@ -151,17 +157,19 @@ namespace
         return true;
     }
 
-    /// Loads every embedded core module of @p validated through @p loader, by ordinal, stopping at the
-    /// first refusal.
+    /// Loads every embedded core module of @p validated through @p loader, by ordinal, each with its list of
+    /// @p contextSlots, stopping at the first refusal.
     [[nodiscard]] std::expected<std::vector<isoline::api::Module>, ComponentLoadError> loadCoreModules(
         validate::ValidatedComponent const& validated,
         std::array<std::byte, 32> const& hash,
         isoline::api::EngineIdentity const& engine,
+        std::span<std::vector<isoline::runtime::ContextSlotImport> const> contextSlots,
         ICoreModuleLoader& loader)
     {
         auto const& pool = validated.pool;
         auto const positions = binary::coreModulePositions(pool);
         Require(positions.size() == validated.coreModules.size());
+        Require(contextSlots.size() == positions.size());
         auto const bytes = std::span<std::byte const> { *pool.bytes };
         auto modules = std::vector<isoline::api::Module> {};
         modules.reserve(positions.size());
@@ -171,7 +179,8 @@ namespace
                 pool.components[position.scope].definitions[position.definition]);
             auto const key =
                 CoreModuleKey { .componentHash = hash, .ordinal = static_cast<uint32_t>(ordinal) };
-            auto loaded = loader.load(key, bytes.subspan(definition.offset, definition.size));
+            auto loaded =
+                loader.load(key, bytes.subspan(definition.offset, definition.size), contextSlots[ordinal]);
             if (!loaded)
                 return std::unexpected { ComponentLoadError {
                     CoreModuleLoadError { .ordinal = key.ordinal, .error = std::move(loaded.error()) } } };
@@ -184,6 +193,11 @@ namespace
             if (!hasShapeOf(validated.types, validated.types[validated.coreModules[ordinal].type], *loaded))
                 return std::unexpected { ComponentLoadError {
                     CoreModuleShapeMismatch { .ordinal = key.ordinal } } };
+            // Code for other wiring than the component's, or for none, by a cache keyed by the bytes alone or
+            // a loader that drops the list.
+            if (!std::ranges::equal(loaded->contextSlots(), contextSlots[ordinal]))
+                return std::unexpected { ComponentLoadError {
+                    CoreModuleContextSlotsMismatch { .ordinal = key.ordinal } } };
             modules.push_back(*loaded);
         }
         return modules;
@@ -222,11 +236,13 @@ std::expected<Component, ComponentLoadError> Component::load(
                              .forwarding = {},
                              .hash = core::Sha256::hash(bytes),
                              .engine = engine.identity() };
-        auto modules = loadCoreModules(*state.validated, state.hash, state.engine, loader);
+        // Planned before anything is loaded: how the plans wire a module decides what it is compiled for.
+        state.plans = runtime::buildPlans(*state.validated);
+        auto const contextSlots = runtime::contextSlotImportsOf(*state.validated, state.plans);
+        auto modules = loadCoreModules(*state.validated, state.hash, state.engine, contextSlots, loader);
         if (!modules)
             return std::unexpected { std::move(modules.error()) };
         state.coreModules = std::move(*modules);
-        state.plans = runtime::buildPlans(*state.validated);
         auto decoded = std::vector<isoline::binary::Module const*> {};
         decoded.reserve(state.coreModules.size());
         for (auto const& module: state.coreModules)

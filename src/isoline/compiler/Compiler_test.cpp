@@ -45,6 +45,7 @@
 #include <isoline/compiler/x86_64/SimdTierTable.hpp>
 #include <isoline/compiler/x86_64/Target.hpp>
 #include <isoline/execution/testing/CompileOne.hpp>
+#include <isoline/runtime/ContextSlot.hpp>
 #include <isoline/runtime/CountingArena.hpp>
 #include <isoline/runtime/ExecutionMode.hpp>
 #include <isoline/runtime/MemoryLayout.hpp>
@@ -104,7 +105,7 @@ constexpr auto Mixed = std::string_view { R"((module
 {
     auto const target = isoline::compiler::machine::createTarget(config.target);
     REQUIRE(target.has_value());
-    return Compiler { config, **target, arena, cancellation }.compile(*moduleOf(wat));
+    return Compiler { config, **target, arena, cancellation }.compile(*moduleOf(wat), {});
 }
 
 /// A compile of @p wat for @p config on a large budget.
@@ -558,7 +559,7 @@ TEST_CASE("Compiler.refusesByUseWhatItsTargetDoesNotLower")
     auto const compile = [&](std::string_view wat) {
         auto arena = CountingArena { LargeBudget, *std::pmr::new_delete_resource() };
         auto const cancellation = CompileCancellation {};
-        return Compiler { config, target, arena, cancellation }.compile(*moduleOf(wat));
+        return Compiler { config, target, arena, cancellation }.compile(*moduleOf(wat), {});
     };
     auto const refused = compile("(module (func (param v128)))");
     REQUIRE_FALSE(refused.has_value());
@@ -757,7 +758,8 @@ TEST_CASE("Compiler.sealsStraightFromTheCodeBuffer")
     auto arena = CountingArena { LargeBudget, *std::pmr::new_delete_resource() };
     auto const cancellation = CompileCancellation {};
     auto sealer = RecordingSealer { arena };
-    auto const sealed = Compiler { config, *target, arena, cancellation }.compile(*moduleOf(Mixed), sealer);
+    auto const sealed =
+        Compiler { config, *target, arena, cancellation }.compile(*moduleOf(Mixed), {}, sealer);
     REQUIRE(sealed.has_value());
     REQUIRE(sealer.sealed.size() == 1);
     CHECK(sealer.sealed.front() == held->code);
@@ -773,7 +775,7 @@ TEST_CASE("Compiler.sealsStraightFromTheCodeBuffer")
         tight.limits.artifactBytesCeiling = 1;
         auto refusing = RecordingSealer { arena };
         auto const refused =
-            Compiler { tight, *target, arena, cancellation }.compile(*moduleOf(Mixed), refusing);
+            Compiler { tight, *target, arena, cancellation }.compile(*moduleOf(Mixed), {}, refusing);
         REQUIRE_FALSE(refused.has_value());
         CHECK(refusing.sealed.empty());
     }
@@ -1324,7 +1326,7 @@ TEST_CASE("Compiler.selectionLowersTailCallsOnEveryTarget")
             CHECK(isoline::compiler::selectFunction(input, memory).has_value());
         }
         auto arena = CountingArena { LargeBudget, *std::pmr::new_delete_resource() };
-        CHECK(Compiler { config, **target, arena, cancellation }.compile(*module).has_value());
+        CHECK(Compiler { config, **target, arena, cancellation }.compile(*module, {}).has_value());
     }
 }
 
@@ -1399,7 +1401,7 @@ TEST_CASE("Compiler.selectionRefusesVectorsOnEveryTarget")
     auto const cancellation = CompileCancellation {};
     auto const target = isoline::compiler::machine::createTarget(config.target);
     REQUIRE(target.has_value());
-    auto const compiled = Compiler { config, **target, arena, cancellation }.compile(*module);
+    auto const compiled = Compiler { config, **target, arena, cancellation }.compile(*module, {});
     // A target that lowers both (arm64, since P5b Task 26) compiles it.
     if (!isoline::compiler::refusesModules(isoline::Feature::Simd, config.target.architecture)
         && !isoline::compiler::refusesModules(isoline::Feature::RelaxedSimd, config.target.architecture))
@@ -1535,7 +1537,7 @@ TEST_CASE("Contract.Compiler.trampolineBindsTheTrapExit", "[.contract]")
     auto arena = CountingArena { LargeBudget, *std::pmr::new_delete_resource() };
     auto const cancellation = CompileCancellation {};
     isoline::runtime::testing::endAtContractViolation();
-    std::ignore = Compiler { config, target, arena, cancellation }.compile(*moduleOf("(module)"));
+    std::ignore = Compiler { config, target, arena, cancellation }.compile(*moduleOf("(module)"), {});
     FAIL("SURVIVED");
 }
 
@@ -1573,7 +1575,7 @@ TEST_CASE("Compiler.refusesAnEntryAdapterTheTargetRefuses")
     auto arena = CountingArena { LargeBudget, *std::pmr::new_delete_resource() };
     auto const cancellation = CompileCancellation {};
     auto const compiled = Compiler { config, target, arena, cancellation }.compile(
-        *moduleOf("(module (func) (func (param i32 i64 f64)))"));
+        *moduleOf("(module (func) (func (param i32 i64 f64)))"), {});
     REQUIRE_FALSE(compiled.has_value());
     CHECK(compiled.error().code == CompileErrorCode::FrameTooLarge);
     CHECK(compiled.error().function == std::optional<uint32_t> { 1 });
@@ -1597,7 +1599,7 @@ TEST_CASE("Compiler.checkArtifactCapsHoldsTheTrampolineToTheEmptyShape")
         auto arena = CountingArena { LargeBudget, *std::pmr::new_delete_resource() };
         auto const cancellation = CompileCancellation {};
         auto const empty = moduleOf("(module)");
-        auto compiled = Compiler { config, *x64, arena, cancellation }.compile(*empty);
+        auto compiled = Compiler { config, *x64, arena, cancellation }.compile(*empty, {});
         REQUIRE(compiled.has_value());
         auto code = std::move(*compiled);
         auto const windows = abi == OperatingSystemAbi::Windows;
@@ -1643,7 +1645,7 @@ TEST_CASE("Compiler.checkArtifactCapsCountsEachFunctionsOwnFaultSites")
         wat += " (func (result i32) (i32.const 1))";
     wat += ")";
     auto const module = moduleOf(wat);
-    auto compiled = Compiler { host, *x64, arena, cancellation }.compile(*module);
+    auto compiled = Compiler { host, *x64, arena, cancellation }.compile(*module, {});
     REQUIRE(compiled.has_value());
     auto code = std::move(*compiled);
     auto const endOf = [&](std::size_t function) {
@@ -1701,4 +1703,78 @@ TEST_CASE("Compiler.checkArtifactCapsCountsEachFunctionsOwnFaultSites")
         CHECK(last.error().function == std::optional<uint32_t> { static_cast<uint32_t>(Functions - 1) });
         CHECK(last.error().requested == bytesOf(Functions - 1) + 4'096);
     }
+}
+
+namespace
+{
+
+/// A module that imports a get and a set of a context slot, as i32.
+constexpr auto ContextSlotUser = std::string_view { R"((module
+  (import "m" "get" (func $get (result i32)))
+  (import "m" "set" (func $set (param i32)))
+  (func (param i32) (result i32) (call $set (local.get 0)) (call $get)))
+)" };
+
+} // namespace
+
+TEST_CASE("Compiler.recordsItsContextSlotImports")
+{
+    // The code keeps the list it was compiled with, held or sealed; the list decides the code, whose accesses
+    // are neither sites nor stops: the function calls nothing, so its frame is only checked.
+    using isoline::runtime::ContextSlotDirection;
+    using isoline::runtime::ContextSlotImport;
+    using isoline::runtime::ContextSlotWidth;
+    auto const slots = std::vector<ContextSlotImport> {
+        { .function = 0,
+          .access = { .direction = ContextSlotDirection::Get,
+                      .width = ContextSlotWidth::Bits32,
+                      .slot = 1 } },
+        { .function = 1,
+          .access = { .direction = ContextSlotDirection::Set,
+                      .width = ContextSlotWidth::Bits32,
+                      .slot = 1 } },
+    };
+    for (auto const architecture:
+         { isoline::compiler::machine::Architecture::X64, isoline::compiler::machine::Architecture::Arm64 })
+    {
+        CAPTURE(static_cast<int>(architecture));
+        auto const config = configFor(architecture, ExecutionMode::Production, {});
+        auto const target = isoline::compiler::machine::createTarget(config.target);
+        REQUIRE(target.has_value());
+        auto arena = CountingArena { LargeBudget, *std::pmr::new_delete_resource() };
+        auto const cancellation = CompileCancellation {};
+        auto const compiler = Compiler { config, **target, arena, cancellation };
+        auto const module = moduleOf(ContextSlotUser);
+        auto const listed = compiler.compile(*module, slots);
+        auto const unlisted = compiler.compile(*module, {});
+        REQUIRE(listed.has_value());
+        REQUIRE(unlisted.has_value());
+        CHECK(listed->contextSlots == slots);
+        CHECK(unlisted->contextSlots.empty());
+        CHECK(listed->code != unlisted->code);
+        CHECK(listed->faultSites.empty());
+        CHECK(listed->exceptionSites.empty());
+        // Each access is far shorter than a call.
+        CHECK(listed->adapterOffsets.front() < unlisted->adapterOffsets.front());
+    }
+}
+
+TEST_CASE("Contract.Compiler.contextSlotImportOfAnotherType", "[.contract]")
+{
+    // Function 0 is a get of an i32, listed as one of an i64: its access would leave a value of another type.
+    auto const config =
+        configFor(isoline::compiler::machine::Architecture::X64, ExecutionMode::Production, {});
+    auto const target = isoline::compiler::machine::createTarget(config.target);
+    REQUIRE(target.has_value());
+    auto arena = CountingArena { LargeBudget, *std::pmr::new_delete_resource() };
+    auto const cancellation = CompileCancellation {};
+    auto const slots = std::array { isoline::runtime::ContextSlotImport {
+        .function = 0,
+        .access = { .direction = isoline::runtime::ContextSlotDirection::Get,
+                    .width = isoline::runtime::ContextSlotWidth::Bits64,
+                    .slot = 0 } } };
+    isoline::runtime::testing::endAtContractViolation();
+    std::ignore =
+        Compiler { config, **target, arena, cancellation }.compile(*moduleOf(ContextSlotUser), slots);
+    FAIL("SURVIVED");
 }

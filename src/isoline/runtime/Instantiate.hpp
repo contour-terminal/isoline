@@ -38,10 +38,13 @@ enum class LinkErrorCode : uint8_t
     /// The value supplied is of another kind, or its type does not match; or it is a memory without the
     /// guard and reach guard-page code relies on under the store's layout (Store::providesGuardPageLayout()).
     IncompatibleImportType,
+    /// The module's code takes it for a context slot access (ModuleCode::contextSlots()), and the function
+    /// supplied is not that access.
+    ContextSlotMismatch,
 };
 
 /// The last LinkErrorCode enumerator; it must name whichever enumerator is listed last above.
-inline constexpr auto LastLinkErrorCode = LinkErrorCode::IncompatibleImportType;
+inline constexpr auto LastLinkErrorCode = LinkErrorCode::ContextSlotMismatch;
 
 /// One link error: its code and the message the spec test suite expects for it.
 struct LinkErrorRow
@@ -54,6 +57,9 @@ struct LinkErrorRow
 inline constexpr auto LinkErrorTable = std::to_array<LinkErrorRow>({
     { .code = LinkErrorCode::UnknownImport, .specMessage = "unknown import" },
     { .code = LinkErrorCode::IncompatibleImportType, .specMessage = "incompatible import type" },
+    // The spec suite has no such error: Isoline's own.
+    { .code = LinkErrorCode::ContextSlotMismatch,
+      .specMessage = "context slot import bound to another function" },
 });
 
 static_assert(meta::firstMisplacedRow<LastLinkErrorCode>(LinkErrorTable, &LinkErrorRow::code)
@@ -195,7 +201,8 @@ class ICodeExecutor
 
 /// Instantiates a module, as the WebAssembly 3.0 spec's instantiate does (Execution, Modules).
 ///
-/// It checks the imports (their count, kinds and types, limits by subtyping), allocates the
+/// It checks the imports (their count, kinds and types, limits by subtyping, and that each one @p code takes
+/// for a context slot access is bound to it: ModuleCode::contextSlots()), allocates the
 /// module's functions, tags, tables, memories and globals (evaluating the globals' initializers in order),
 /// evaluates the element segments, then initializes the tables and memories in segment order, as
 /// table.init and memory.init followed by elem.drop and data.drop would; declarative element

@@ -1,4 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
+#include <core/Utils.hpp>
+
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/generators/catch_generators.hpp>
 #include <catch2/generators/catch_generators_range.hpp>
@@ -35,6 +37,8 @@
 #include <isoline/debug/testing/DebuggedGuest.hpp>
 #include <isoline/garbagecollection/CollectionPoll.hpp>
 #include <isoline/interpreter/Dispatch.hpp>
+#include <isoline/runtime/ContextSlot.hpp>
+#include <isoline/runtime/HostCall.hpp>
 #include <isoline/runtime/HostFunction.hpp>
 #include <isoline/runtime/Interrupt.hpp>
 #include <isoline/runtime/Store.hpp>
@@ -59,6 +63,7 @@ using isoline::api::Value;
 using isoline::api::ValueMismatch;
 using isoline::api::testing::runtimeOf;
 using isoline::debug::BorrowedException;
+using isoline::debug::CallRefusal;
 using isoline::debug::DebugError;
 using isoline::debug::DebuggerOptions;
 using isoline::debug::DebugValue;
@@ -274,6 +279,150 @@ TEST_CASE("DebugCalls.callsAnUnexportedFunction")
                     CHECK(std::holds_alternative<ForeignHandle>(refused.error().detail));
                 });
     CHECK(outcome == 3U);
+}
+
+TEST_CASE("DebugCalls.refusesAReaderOfContextSlotsWithoutAThread")
+{
+    // Where no component thread runs, nobody's context slots are there to read: a function whose code reaches
+    // `context.get` is refused, however it does, and every other one is called (#576).
+    auto debugged = DebuggedGuest { eachDispatch() };
+    auto const access = runtime::ContextSlotAccess { .direction = runtime::ContextSlotDirection::Get,
+                                                     .width = runtime::ContextSlotWidth::Bits32,
+                                                     .slot = 0 };
+    debugged.imports.define(
+        "host", "get", runtime::contextSlotType(access), runtime::makeContextSlotFunction(access));
+    struct Row
+    {
+        std::string_view name;
+        std::string_view wat;      ///< Its last function returns slot 0, or 5 where it reads none.
+        CallRefusal withoutThread; ///< Whether it is refused while no thread runs.
+    };
+    auto const rows = std::to_array<Row>({
+        { "itself",
+          R"((module (import "host" "get" (func $get (result i32))) (table (export "table") 1 funcref)
+              (elem (i32.const 0) $reads)
+              (global (export "global") (mut funcref) (ref.func $reads))
+              (func $reads (export "reads") (result i32) (call $get))))",
+          CallRefusal::NoThread },
+        { "the built-in", R"((module (import "host" "get" (func (result i32)))))", CallRefusal::NoThread },
+        { "by an import",
+          R"((module (import "0" "reads" (func $reads (result i32)))
+              (func (result i32) (call $reads))))",
+          CallRefusal::NoThread },
+        { "by a table",
+          R"((module (import "0" "table" (table 1 funcref))
+              (func (result i32) (call_indirect (result i32) (i32.const 0)))))",
+          CallRefusal::NoThread },
+        { "by a global",
+          R"((module (import "0" "global" (global $g (mut funcref)))
+              (table 1 funcref)
+              (func (result i32) (table.set (i32.const 0) (global.get $g))
+                (call_indirect (result i32) (i32.const 0)))))",
+          CallRefusal::NoThread },
+        { "never", R"((module (table 1 funcref) (func (result i32) (i32.const 5))))", CallRefusal::None },
+    });
+    // Each row's instance has the row's index.
+    for (auto const& row: rows)
+    {
+        auto const instance = debugged.instantiate(debugged.load(std::string { row.name }, row.wat));
+        if (&row != &rows.front())
+            continue;
+        debugged.imports.define("0", "reads", instance, "reads");
+        debugged.imports.define("0", "table", instance, "table");
+        debugged.imports.define("0", "global", instance, "global");
+    }
+    auto slots = std::array<uint64_t, runtime::ContextSlotCount> { 7, 0 };
+    auto const main = debugged.load("main", R"((module (func (export "main") (param i32) (result i32)
+        nop (local.get 0))))");
+    auto const instance = debugged.instantiate(main);
+    breakAtNops(debugged, main);
+    auto stops = 0;
+    debugged.intercept = [&](PausedGuest& guest) -> std::optional<Resume> {
+        ++stops;
+        for (auto const isRunning: { false, true })
+        {
+            runtimeOf(guest.store()).setContextSlots(isRunning ? slots.data() : nullptr);
+            for (auto const [index, row]: core::views::enumerate(rows))
+            {
+                CAPTURE(row.name, isRunning);
+                auto const at = static_cast<uint32_t>(index);
+                // The last function of the instance.
+                auto function = guest.function(at, 0);
+                for (auto next = uint32_t { 1 }; auto const later = guest.function(at, next); ++next)
+                    function = later;
+                REQUIRE(function.has_value());
+                auto results = std::array<Value, 1> {};
+                auto const called = guest.call(*function, {}, results, Ample);
+                if (isRunning || row.withoutThread == CallRefusal::None)
+                {
+                    REQUIRE(called.has_value());
+                    CHECK(results[0]
+                          == Value { I32 { row.withoutThread == CallRefusal::NoThread ? 7U : 5U } });
+                    continue;
+                }
+                REQUIRE_FALSE(called.has_value());
+                CHECK(called.error().refusal == row.withoutThread);
+                CHECK(trapOf(std::expected<void, CallError> { std::unexpected { called.error() } })
+                      == TrapCode::WaitNotAllowed);
+            }
+        }
+        runtimeOf(guest.store()).setContextSlots(nullptr);
+        return Resume {};
+    };
+    CHECK(debugged.call(instance, "main", 3) == 3U);
+    CHECK(stops == 1);
+    debugged.intercept = {};
+}
+
+TEST_CASE("DebugCalls.refusesAReaderOfContextSlotsGivenAsAnArgument")
+{
+    // As above, of a function whose instance leads to no reader, but which is given one to call.
+    auto debugged = DebuggedGuest { eachDispatch() };
+    auto const access = runtime::ContextSlotAccess { .direction = runtime::ContextSlotDirection::Get,
+                                                     .width = runtime::ContextSlotWidth::Bits32,
+                                                     .slot = 0 };
+    debugged.imports.define(
+        "host", "get", runtime::contextSlotType(access), runtime::makeContextSlotFunction(access));
+    std::ignore = debugged.instantiate(debugged.load("reader",
+                                                     R"((module (import "host" "get" (func $get (result i32)))
+                          (func (result i32) (call $get))))"));
+    auto const main = debugged.load("main",
+                                    R"((module (type $getter (func (result i32)))
+        (func (export "main") (param i32) (result i32) nop (local.get 0))
+        (func (param funcref) (result i32) (call_ref $getter (ref.cast (ref $getter) (local.get 0))))
+        (func (result i32) (i32.const 5))))");
+    auto const instance = debugged.instantiate(main);
+    breakAtNops(debugged, main);
+    debugged.intercept = [&](PausedGuest& guest) -> std::optional<Resume> {
+        auto const calls = guest.function(1, 1);
+        REQUIRE(calls.has_value());
+        auto const callOf = [&](uint32_t ofInstance, uint32_t index) {
+            auto const given = guest.function(ofInstance, index);
+            REQUIRE(given.has_value());
+            auto const args = std::array { Value { Ref { .kind = runtime::RefKind::Func,
+                                                         .heap = binary::FuncRef.heap,
+                                                         .address = given->address() } } };
+            auto results = std::array<Value, 1> {};
+            return guest.call(*calls, args, results, Ample).transform([&] { return results[0]; });
+        };
+        CHECK(callOf(1, 2) == Value { I32 { 5 } });
+        auto const refused = callOf(0, 1);
+        REQUIRE_FALSE(refused.has_value());
+        CHECK(refused.error().refusal == CallRefusal::NoThread);
+        // A reference this store cannot hold is the call's own to refuse.
+        auto const foreign = std::array { Value {
+            Ref { .kind = runtime::RefKind::Func, .heap = binary::FuncRef.heap, .address = 1'000'000 } } };
+        auto results = std::array<Value, 1> {};
+        auto const mismatched = guest.call(*calls, foreign, results, Ample);
+        REQUIRE_FALSE(mismatched.has_value());
+        CHECK(mismatched.error().refusal == CallRefusal::None);
+        auto const* const mismatch = std::get_if<runtime::ValueMismatch>(&mismatched.error().detail);
+        REQUIRE(mismatch != nullptr);
+        CHECK(mismatch->kind == runtime::MismatchKind::ForeignReference);
+        return Resume {};
+    };
+    CHECK(debugged.call(instance, "main", 3) == 3U);
+    debugged.intercept = {};
 }
 
 namespace

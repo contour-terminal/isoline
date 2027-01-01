@@ -382,3 +382,25 @@ ISOLINE_OPERATION_MEANING(PollStored, 72, ([](auto& build) {
     auto const steps = meaning::add(state, build.constant(layoutOf(ExecutionStateField::StepsLeft).offset, 64));
     return withEffect(noTerms(build), meaning::store(steps, polledCountdown(build, meaning::load(steps, 8))));
 }))
+
+// context_slot_get32 and context_slot_get64 [slot]: the thread's slot from the execution state
+// (ExecutionStateField::ContextSlots), its low 32 bits or all 64 (#576).
+ISOLINE_OPERATION_MEANING(ContextSlotGet32, 12, ([](auto& build) {
+    return operationTerms(meaning::load(contextSlotAddress(build), 4));
+}))
+
+ISOLINE_OPERATION_MEANING(ContextSlotGet64, 12, ([](auto& build) {
+    return operationTerms(meaning::load(contextSlotAddress(build), 8));
+}))
+
+// context_slot_set32(value) and context_slot_set64(value) [slot]: the value into the whole slot, an i32
+// zero-extended (#576).
+ISOLINE_OPERATION_MEANING(ContextSlotSet32, 16, ([](auto& build) {
+    auto const value = meaning::zeroExtend(build.variable(operationVariableOf(0), 32), 64);
+    return withEffect(noTerms(build), meaning::store(contextSlotAddress(build), value));
+}))
+
+ISOLINE_OPERATION_MEANING(ContextSlotSet64, 16, ([](auto& build) {
+    return withEffect(noTerms(build),
+                      meaning::store(contextSlotAddress(build), build.variable(operationVariableOf(0), 64)));
+}))

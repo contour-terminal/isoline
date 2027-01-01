@@ -26,6 +26,7 @@
 #include <isoline/cache/Cache.hpp>
 #include <isoline/cache/CacheStorage.hpp>
 #include <isoline/cache/Envelope.hpp>
+#include <isoline/runtime/ContextSlot.hpp>
 
 namespace isoline::c::detail
 {
@@ -33,7 +34,7 @@ namespace isoline::c::detail
 /// What compiles a module for the cache or for serialization: api::Engine::precompileWithProof(), or a test's
 /// counting stand-in.
 using Precompile = std::function<std::expected<api::PrecompiledModule, api::LoadError>(
-    api::Engine const&, std::span<std::byte const>)>;
+    api::Engine const&, std::span<std::byte const>, std::span<runtime::ContextSlotImport const>)>;
 
 /// What loads a verified object: api::Engine::loadPrecompiled() without a proof, so the module is validated
 /// again (docs/cache.md, check 8), or a test's counting stand-in.
@@ -41,7 +42,9 @@ using LoadVerified = std::function<std::expected<api::Module, api::LoadError>(ap
                                                                               cache::VerifiedObject const&)>;
 
 /// api::Engine::precompileWithProof().
-[[nodiscard]] auto precompileWithProof(api::Engine const& engine, std::span<std::byte const> bytes)
+[[nodiscard]] auto precompileWithProof(api::Engine const& engine,
+                                       std::span<std::byte const> bytes,
+                                       std::span<runtime::ContextSlotImport const> contextSlots)
     -> std::expected<api::PrecompiledModule, api::LoadError>;
 
 /// api::Engine::loadPrecompiled() of a verified object, with no proof.
@@ -63,14 +66,16 @@ using LoadVerified = std::function<std::expected<api::Module, api::LoadError>(ap
                                      LoadVerified const& load = loadVerified)
     -> std::expected<SharedModule, isoline_error_t*>;
 
-/// Loads @p bytes with @p engine through @p cache (P8's single path, M5): a verified entry is loaded;
-/// otherwise the module is compiled by @p precompile once, sealed, loaded from what was sealed, and stored.
-/// An engine other than the compiled one loads the module without the cache.
+/// Loads @p bytes, their imports @p contextSlots compiled as context slot accesses (api::Engine::load()),
+/// with @p engine through @p cache (P8's single path, M5): a verified entry of the bytes and the list is
+/// loaded; otherwise the module is compiled by @p precompile once, sealed, loaded from what was sealed, and
+/// stored. An engine other than the compiled one loads the module without the cache.
 /// @return The module; or what the module is refused with, or CACHE_STORAGE where the cache's operation made
 ///         no progress, owned by the caller. Throws std::bad_alloc.
 [[nodiscard]] auto loadCached(std::shared_ptr<EngineState const> const& engine,
                               isoline_cache_t& cache,
                               std::span<std::byte const> bytes,
+                              std::span<runtime::ContextSlotImport const> contextSlots,
                               Precompile const& precompile = precompileWithProof)
     -> std::expected<SharedModule, isoline_error_t*>;
 

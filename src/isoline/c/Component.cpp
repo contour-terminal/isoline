@@ -21,6 +21,7 @@
 #include <isoline/c/detail/Error.hpp>
 #include <isoline/c/detail/Module.hpp>
 #include <isoline/c/isoline.h>
+#include <isoline/runtime/ContextSlot.hpp>
 
 namespace component = isoline::component;
 namespace detail = isoline::c::detail;
@@ -79,12 +80,14 @@ class CachedCoreModuleLoader final: public component::api::ICoreModuleLoader
     {
     }
 
-    [[nodiscard]] auto load(component::api::CoreModuleKey /*key*/, std::span<std::byte const> bytes) noexcept
+    [[nodiscard]] auto load(component::api::CoreModuleKey /*key*/,
+                            std::span<std::byte const> bytes,
+                            std::span<isoline::runtime::ContextSlotImport const> contextSlots) noexcept
         -> std::expected<isoline::api::Module, isoline::api::LoadError> override
     {
         try
         {
-            auto cached = detail::loadCached(_engine, *_cache, bytes);
+            auto cached = detail::loadCached(_engine, *_cache, bytes, contextSlots);
             if (cached)
                 return (*cached)->module;
             isoline_error_delete(cached.error());
@@ -93,7 +96,7 @@ class CachedCoreModuleLoader final: public component::api::ICoreModuleLoader
         {
             return std::unexpected { isoline::api::LoadError { isoline::api::HostMemoryExhausted {} } };
         }
-        return _engine->engine.load(bytes);
+        return _engine->engine.load(bytes, contextSlots, isoline::api::LoadCancellation {});
     }
 
   private:

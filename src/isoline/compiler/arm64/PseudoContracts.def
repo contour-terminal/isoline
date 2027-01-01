@@ -56,7 +56,7 @@ ISOLINE_ARM64_PSEUDO_CONTRACT(TrapIfPending, (general(Use)),
     noClobbers(), noStubs(), TrapExit, None, None, ())
 ISOLINE_ARM64_PSEUDO_CONTRACT(TrapIfZero, (general(Use), notRead(), notRead(), general(Use)),
     noClobbers(), noStubs(), TrapSite, Stores, None, ())
-ISOLINE_ARM64_PSEUDO_CONTRACT(TrapIfZeroSubject, (general(Use), notRead(), general(Use), general(Use)),
+ISOLINE_ARM64_PSEUDO_CONTRACT(TrapIfZeroSubject, (general(Use), notRead(), general(Use), notRead(), general(Use)),
     noClobbers(), noStubs(), TrapSite, Stores, None, ())
 ISOLINE_ARM64_PSEUDO_CONTRACT(Trap, (notRead(), general(Use)),
     noClobbers(), noStubs(), TrapSite, Stores, None, ())

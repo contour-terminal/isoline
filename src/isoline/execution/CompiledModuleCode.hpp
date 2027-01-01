@@ -16,6 +16,7 @@
 #include <isoline/execution/CodeMemory.hpp>
 #include <isoline/execution/CodeRegistry.hpp>
 #include <isoline/execution/FaultHandler.hpp>
+#include <isoline/runtime/ContextSlot.hpp>
 #include <isoline/runtime/DispatchRows.hpp>
 #include <isoline/runtime/ExecutionMode.hpp>
 #include <isoline/runtime/ModuleCode.hpp>
@@ -109,6 +110,13 @@ class CompiledModuleCode final: public runtime::ModuleCode
 
     /// The code and its metadata.
     [[nodiscard]] compiler::CompiledCode const& compiled() const noexcept { return *_code; }
+
+    /// The imports whose accesses the code makes inline (compiler::CompiledCode::contextSlots).
+    /// @return Them, ascending by function.
+    [[nodiscard]] std::span<runtime::ContextSlotImport const> contextSlots() const noexcept override
+    {
+        return _code->contextSlots;
+    }
 
     /// The execution mode it was compiled for, which its executor's must be.
     [[nodiscard]] runtime::ExecutionMode mode() const noexcept { return _code->config.mode; }

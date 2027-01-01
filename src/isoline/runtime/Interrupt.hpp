@@ -88,9 +88,9 @@ class Interrupter
 /// The places every executor polls the store (Store::poll()): the rows of PollSiteTable, in order.
 enum class PollSite : uint8_t
 {
-    FunctionEntry, ///< Every callee entry.
+    FunctionEntry, ///< Every callee entry but a context.get's or context.set's.
     LoopBackEdge,  ///< Every transfer of control to a loop label.
-    HostReturn,    ///< Every return from a host function.
+    HostReturn,    ///< Every return from a host function: a context.get or context.set runs none.
     BulkGranule,   ///< Every granule of a bulk memory or table operation; an interrupt or a spent step
                    ///< budget there leaves the granules before it written (partial writes).
     Instantiation, ///< Instantiation's entry, and before its start function.
@@ -219,8 +219,8 @@ inline constexpr auto PollSiteTable = std::to_array<PollSiteRow>({
       .schedulePoint = SchedulePoint::Yes },
     { .site = PollSite::HostReturn,
       .name = "host return",
-      .rule = "every return from a host function, whatever it returned; an interrupt, and then a spent "
-              "step budget, replaces its outcome",
+      .rule = "every return from a host function, whatever it returned (a component's context.get or "
+              "context.set runs none); an interrupt, and then a spent step budget, replaces its outcome",
       .charge = StepCharge::OneStep },
     { .site = PollSite::BulkGranule,
       .name = "bulk granule",

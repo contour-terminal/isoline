@@ -23,6 +23,7 @@
 #include <isoline/compiler/machine/ContextReload.hpp>
 #include <isoline/compiler/machine/TargetDescription.hpp>
 #include <isoline/runtime/Abrupt.hpp>
+#include <isoline/runtime/ContextSlot.hpp>
 #include <isoline/runtime/GcHeapView.hpp>
 #include <isoline/runtime/RawValue.hpp>
 #include <isoline/runtime/Store.hpp>
@@ -190,6 +191,10 @@ struct ExecutionState
     ShadowStackSave shadowStackSave = ShadowStackSave::Read;
     /// Padding, named so that nothing is laid here unseen: the record ends on a row (ExecutionStateLayout).
     std::array<uint8_t, 7> shadowStackSavePadding {};
+    /// The context slots of the component thread whose code runs (runtime::ContextSlotLease), in the state
+    /// itself, so that an access of a listed import (CompiledCode::contextSlots) is one load or store. After
+    /// every field before it, so that no offset moved.
+    std::array<uint64_t, runtime::ContextSlotCount> contextSlots {};
 };
 
 static_assert(offsetof(ExecutionState, callDepthPadding) == offsetof(ExecutionState, callDepthLeft) + 4
@@ -465,10 +470,11 @@ enum class ExecutionStateField : uint8_t
     GcHeap,
     ShadowStackSave,
     ShadowStackSavePadding,
+    ContextSlots,
 };
 
 /// The last ExecutionStateField enumerator.
-inline constexpr auto LastExecutionStateField = ExecutionStateField::ShadowStackSavePadding;
+inline constexpr auto LastExecutionStateField = ExecutionStateField::ContextSlots;
 
 /// A field of InstanceContext, in declaration order.
 enum class InstanceContextField : uint8_t
@@ -780,6 +786,11 @@ inline constexpr auto ExecutionStateLayout = std::to_array<ContextLayoutRow<Exec
       .offset = offsetof(ExecutionState, shadowStackSavePadding),
       .size = sizeof(decltype(ExecutionState::shadowStackSavePadding)),
       .alignment = alignof(decltype(ExecutionState::shadowStackSavePadding)) },
+    { .field = ExecutionStateField::ContextSlots,
+      .name = "contextSlots",
+      .offset = offsetof(ExecutionState, contextSlots),
+      .size = sizeof(decltype(ExecutionState::contextSlots)),
+      .alignment = alignof(decltype(ExecutionState::contextSlots)) },
 });
 
 /// InstanceContext's fields.
@@ -1138,6 +1149,15 @@ static_assert(
     ExecutionStateField field) noexcept
 {
     return ExecutionStateLayout[static_cast<std::size_t>(field)];
+}
+
+/// Where in the execution state the component thread's context slot @p slot lies
+/// (ExecutionState::contextSlots).
+/// @param slot The slot, below runtime::ContextSlotCount.
+/// @return Its offset in bytes.
+[[nodiscard]] constexpr uint64_t contextSlotOffsetOf(uint64_t slot) noexcept
+{
+    return layoutOf(ExecutionStateField::ContextSlots).offset + (slot * sizeof(uint64_t));
 }
 
 /// @copydoc layoutOf(PendingAbruptField)

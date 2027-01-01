@@ -649,7 +649,7 @@ constexpr auto CappedLayout = isoline::runtime::MemoryLayout { .reservationBytes
 /// The text of function 0 of a module of one 32-bit memory of @p pages to at most @p maximum pages of
 /// 2^@p pageSizeLog2 bytes, whose function takes an index and runs @p body, under @p options.
 std::string guardedTextOf(isoline::binary::testing::Bytes const& body,
-                          TranslateOptions options,
+                          TranslateOptions const& options,
                           std::optional<uint64_t> maximum = std::nullopt,
                           AddressType address = AddressType::I32,
                           uint8_t pageSizeLog2 = isoline::binary::DefaultPageSizeLog2)

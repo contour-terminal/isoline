@@ -31,6 +31,7 @@
 #include <isoline/cache/detail/ParseObject.hpp>
 #include <isoline/cache/testing/SealWithBuild.hpp>
 #include <isoline/compiler/machine/TargetDescription.hpp>
+#include <isoline/runtime/ContextSlot.hpp>
 #include <isoline/runtime/MemoryLayoutTable.hpp>
 
 using isoline::api::EngineIdentity;
@@ -111,6 +112,19 @@ constexpr auto ThreeFunctionModule = std::to_array<std::uint8_t>({
         .moduleBytes = moduleBytes(),
         .payload = countingBytes(24, 0x40),
     };
+}
+
+/// @return coreContents() compiled for two context slot imports.
+[[nodiscard]] ObjectContents listedContents()
+{
+    using enum isoline::runtime::ContextSlotDirection;
+    using enum isoline::runtime::ContextSlotWidth;
+    auto contents = coreContents();
+    std::get<CoreModuleSource>(contents.source).contextSlots = {
+        { .function = 3, .access = { .direction = Get, .width = Bits32, .slot = 0 } },
+        { .function = 5, .access = { .direction = Set, .width = Bits64, .slot = 1 } },
+    };
+    return contents;
 }
 
 /// @return The contents of an object of a component's embedded core module.
@@ -271,7 +285,7 @@ TEST_CASE("Envelope.layoutIsThePublishedTable")
     CHECK(rowOf(EnvelopeField::PayloadLength).offset == 144);
 
     CHECK(std::ranges::equal(bytes.first(8), isoline::cache::ObjectMagic));
-    CHECK(readField(bytes, EnvelopeField::Version) == 9);
+    CHECK(readField(bytes, EnvelopeField::Version) == 10);
     CHECK(std::ranges::equal(bytes.subspan(16, 8), key.id()));
     CHECK(std::ranges::equal(bytes.subspan(24, 32), sealed.view().key.value));
     CHECK(readField(bytes, EnvelopeField::SourceKind) == 0);
@@ -279,6 +293,7 @@ TEST_CASE("Envelope.layoutIsThePublishedTable")
     CHECK(std::ranges::equal(bytes.subspan(64, 32), hashModule(moduleBytes())));
     CHECK(std::ranges::equal(bytes.subspan(96, 32), buildIdentity().value));
     CHECK(readField(bytes, EnvelopeField::IdentityLength) == identity.size());
+    CHECK(readField(bytes, EnvelopeField::ContextSlotsLength) == 0);
     CHECK(readField(bytes, EnvelopeField::ModuleLength) == ThreeFunctionModule.size());
     CHECK(readField(bytes, EnvelopeField::PayloadLength) == contents.payload.size());
     CHECK(bytes.size() == 184 + identity.size() + ThreeFunctionModule.size() + contents.payload.size());
@@ -558,11 +573,10 @@ TEST_CASE("Envelope.refusesUnknownVersionAndSource")
 
 TEST_CASE("Envelope.refusesThePreviousFormatVersion")
 {
-    // The typed leaf host adapters (the HostAdapterOffsets section, #416) are a payload row version 8 objects
-    // do not have, as the typed entries (TypedEntryOffsets, P5b Decision D19) were one version 7 objects did
-    // not, so this build writes a version past it and refuses an object of it, verified or trusted, rather
-    // than reading its sections as its own.
-    constexpr auto PreviousVersion = std::uint32_t { 8 };
+    // The context slot imports (the envelope's list and the ContextSlots section, #576) are what version 9
+    // objects do not have, so this build writes a version past it and refuses an object of it, verified or
+    // trusted, rather than reading its sections as its own.
+    constexpr auto PreviousVersion = std::uint32_t { 9 };
     CHECK(isoline::cache::ObjectFormatVersion == PreviousVersion + 1);
     auto const key = keyOf(17);
     auto previous = copyOf(isoline::cache::sealObject(key, coreContents()));
@@ -725,11 +739,10 @@ TEST_CASE("Envelope.contentsFitTheLimitsExactlyWhenTheirSealedObjectDoes")
     // fitsWithin(contents) is the check to make before sealObject(): it agrees with the sealed object's
     // own, at the boundary of each limit.
     auto const key = keyOf(4);
-    for (auto const& contents: { coreContents(), embeddedContents() })
+    for (auto const& contents: { coreContents(), listedContents(), embeddedContents() })
     {
         auto const sealed = isoline::cache::sealObject(key, contents);
-        auto const identityBytes = sealed.bytes().size() - isoline::cache::EnvelopeOverheadBytes
-                                   - sealed.view().moduleBytes.size() - sealed.view().payload.size();
+        auto const identityBytes = isoline::cache::encodeIdentity(contents.identity).size();
         for (auto const delta: { -1, 0, 1 })
         {
             auto objectLimit = ObjectLimits {};
@@ -745,4 +758,104 @@ TEST_CASE("Envelope.contentsFitTheLimitsExactlyWhenTheirSealedObjectDoes")
             }
         }
     }
+}
+
+TEST_CASE("Envelope.contextSlotsRoundTrip")
+{
+    auto const key = keyOf(22);
+    auto const contents = listedContents();
+    auto const sealed = isoline::cache::sealObject(key, contents);
+    checkViewHolds(sealed.view(), contents);
+    auto const alone = isoline::cache::sealObject(key, coreContents());
+    CHECK(sealed.view().key != alone.view().key);
+    CHECK(readField(sealed.bytes(), EnvelopeField::ContextSlotsLength) == 16);
+    CHECK_FALSE(isoline::cache::isTorn(sealed.bytes()));
+    auto const verified = isoline::cache::verifyObject(key, copyOf(sealed), ObjectLimits {});
+    REQUIRE(verified.has_value());
+    checkViewHolds(verified->view(), contents);
+    CHECK(verified->view().key == deriveKey(key.id(), contents.source, buildIdentity(), contents.identity));
+    auto const accepted = isoline::cache::acceptFromTrustedChannel(copyOf(sealed), ObjectLimits {});
+    REQUIRE(accepted.has_value());
+    checkViewHolds(accepted->view(), contents);
+}
+
+TEST_CASE("Envelope.refusesHostileContextSlots")
+{
+    // The list of an object whose MAC a hostile key holder made, or that a hostile channel delivered.
+    auto const key = keyOf(23);
+    auto const sealed = isoline::cache::sealObject(key, listedContents());
+    auto const listAt =
+        EnvelopeHeaderBytes + isoline::cache::encodeIdentity(listedContents().identity).size();
+    auto const checkRefused = [&](std::vector<std::byte> bytes, ObjectError error) {
+        remac(bytes, key);
+        CHECK(errorOf(isoline::cache::verifyObject(key, bytes, ObjectLimits {})) == error);
+        CHECK(errorOf(isoline::cache::acceptFromTrustedChannel(bytes, ObjectLimits {})) == error);
+    };
+
+    struct ByteRow
+    {
+        std::string_view name;
+        std::size_t offset; ///< Into the list: imports 3 and 5, of 8 bytes each.
+        std::uint8_t value;
+    };
+    auto const rows = std::to_array<ByteRow>({
+        { "out of order", 0, 6 },
+        { "repeated", 0, 5 },
+        { "a direction past the last", 4, 2 },
+        { "a width past the last", 5, 2 },
+        { "a slot past the last", 6, 2 },
+        { "a last byte that is not zero", 7, 1 },
+    });
+    for (auto const& row: rows)
+    {
+        CAPTURE(row.name);
+        auto bytes = copyOf(sealed);
+        bytes[listAt + row.offset] = std::byte { row.value };
+        checkRefused(std::move(bytes), ObjectError::BadSource);
+    }
+
+    // Longer than the bytes left, shorter than the list, and ending inside an import.
+    auto const withLengths = [&](std::uint64_t slots, std::uint64_t payload) {
+        auto bytes = copyOf(sealed);
+        writeField(bytes, EnvelopeField::ContextSlotsLength, slots);
+        writeField(bytes, EnvelopeField::PayloadLength, payload);
+        return bytes;
+    };
+    auto const payload = sealed.view().payload.size();
+    checkRefused(withLengths(0xFFFF'FFF8, payload), ObjectError::Truncated);
+    checkRefused(withLengths(24, payload), ObjectError::Truncated);
+    checkRefused(withLengths(8, payload), ObjectError::LengthMismatch);
+    checkRefused(withLengths(12, payload + 4), ObjectError::LengthMismatch);
+
+    // An embedded core module's list is in its payload alone.
+    auto embedded = copyOf(isoline::cache::sealObject(key, embeddedContents()));
+    writeField(embedded, EnvelopeField::ContextSlotsLength, 8);
+    writeField(embedded, EnvelopeField::PayloadLength, 1);
+    checkRefused(std::move(embedded), ObjectError::BadSource);
+}
+
+TEST_CASE("Envelope.fitsWithinChecksTheContextSlots")
+{
+    // What sealObject() would refuse as a contract violation is answered with a value here.
+    CHECK(isoline::cache::fitsWithin(listedContents(), ObjectLimits {}));
+    auto const fitsWith = [](auto const& change) {
+        auto contents = listedContents();
+        change(std::get<CoreModuleSource>(contents.source).contextSlots);
+        return isoline::cache::fitsWithin(contents, ObjectLimits {});
+    };
+    CHECK_FALSE(fitsWith([](auto& list) { std::ranges::reverse(list); }));
+    CHECK_FALSE(fitsWith([](auto& list) { list[1] = list[0]; }));
+    CHECK_FALSE(fitsWith([](auto& list) { list[1].access.slot = 2; }));
+}
+
+TEST_CASE("Envelope.sealRefusesContextSlotsOutOfOrder", "[.precondition]")
+{
+    core::setFailHandler([](std::string_view text, std::string_view message, std::string_view, int) {
+        std::cout << message << ' ' << text << '\n' << std::flush;
+        std::_Exit(EXIT_SUCCESS);
+    });
+    auto contents = listedContents();
+    std::ranges::reverse(std::get<CoreModuleSource>(contents.source).contextSlots);
+    [[maybe_unused]] auto const sealed = isoline::cache::sealObject(keyOf(24), std::move(contents));
+    FAIL("the seal went on past its precondition");
 }

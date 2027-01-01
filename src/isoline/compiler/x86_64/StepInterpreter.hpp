@@ -288,6 +288,9 @@ enum class ImmediateTransform : uint8_t
     /// call_stub, a throw's stub, or the stub a row's StubCall step or a stub row names; the immediate is not
     /// read.
     CallStub,
+    /// The offset in the execution state of the component thread's context slot the immediate names
+    /// (contextSlotOffsetOf(), #576).
+    ContextSlotOffset,
 };
 
 /// What a ForEach step of x86-64's iterates over (machine::StepKind::ForEach's source), one per row of
@@ -642,6 +645,12 @@ namespace rowSteps
                  .a = ExecutionStateBase,
                  .b = std::to_underlying(Slot::None),
                  .value = memoryValueOf(1, displacement) };
+    }
+
+    /// The memory operand of the execution state's context slot immediate @p which names (#576).
+    [[nodiscard]] consteval StepOperand contextSlotAt(uint8_t which) noexcept
+    {
+        return executionStateAt(displacementOf(which, ImmediateTransform::ContextSlotOffset));
     }
 
     /// The memory operand [rsp + @p displacement]: a slot of a call's outgoing area (#541's L4).
@@ -1140,6 +1149,8 @@ inline constexpr auto ResultlessStepRows =
                                StepRowId::Fence,
                                StepRowId::StoreTableElement,
                                StepRowId::StoreGlobal,
+                               StepRowId::ContextSlotSet32,
+                               StepRowId::ContextSlotSet64,
                                StepRowId::StoreField,
                                StepRowId::Jump,
                                StepRowId::Switch,

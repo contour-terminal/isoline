@@ -36,6 +36,10 @@ target_sources(isoline_cache
     PRIVATE
         Cache.cpp
         CacheKey.cpp
+        # Not installed: how a key and an envelope spell a number and a list of context slot imports.
+        detail/ContextSlotEncoding.cpp
+        detail/ContextSlotEncoding.hpp
+        detail/LittleEndian.hpp
         # Not installed: the envelope's seams and its unauthenticated parser (P8 D11), which only the roots
         # the lint parse-object-roots names call.
         detail/EnvelopeSeams.hpp
@@ -158,7 +162,7 @@ if(ISOLINE_TESTING)
         add_test(NAME isoline_cache_precondition.envelope.${preconditionCase}
                  COMMAND isoline_cache_test "Envelope.${preconditionCase}")
         set_tests_properties(isoline_cache_precondition.envelope.${preconditionCase} PROPERTIES
-                             LABELS unit TIMEOUT 60 PASS_REGULAR_EXPRESSION "Precondition failed[.] fitsTheLimits[(]limits, identity[.]size[(][)], contents[.]moduleBytes[.]size[(][)], contents[.]payload[.]size[(][)][)]")
+                             LABELS unit TIMEOUT 60 PASS_REGULAR_EXPRESSION "Precondition failed[.] fitsTheLimits[(]limits, identity[.]size[(][)], contextSlots[.]size[(][)], contents[.]moduleBytes[.]size[(][)], contents[.]payload[.]size[(][)][)]")
     endforeach()
 
     # Sealing an identity no verifier decodes (an object every run would refuse and recompile) is one too.
@@ -166,6 +170,12 @@ if(ISOLINE_TESTING)
              COMMAND isoline_cache_test "Envelope.sealRefusesANonCanonicalIdentity")
     set_tests_properties(isoline_cache_precondition.envelope.sealRefusesANonCanonicalIdentity PROPERTIES
                          LABELS unit TIMEOUT 60 PASS_REGULAR_EXPRESSION "Precondition failed[.] isCanonicalIdentity[(]contents[.]identity[)]")
+
+    # Sealing context slot imports no verifier decodes is one too.
+    add_test(NAME isoline_cache_precondition.envelope.sealRefusesContextSlotsOutOfOrder
+             COMMAND isoline_cache_test "Envelope.sealRefusesContextSlotsOutOfOrder")
+    set_tests_properties(isoline_cache_precondition.envelope.sealRefusesContextSlotsOutOfOrder PROPERTIES
+                         LABELS unit TIMEOUT 60 PASS_REGULAR_EXPRESSION "Precondition failed[.] hasReadableContextSlots[(]contents[.]source[)]")
 
     # Native Windows only: the hidden [.windows-native] cases need an elevated token, owners and DACLs,
     # which Wine has not; under Wine they skip, which Catch2 reports with exit code 4.

@@ -1493,6 +1493,46 @@ TEST_CASE("ComponentDebug.aSuspendedStackEndsAsTheGuestGoesOn", "[debug]")
     checkEnded();
 }
 
+TEST_CASE("ComponentDebug.aReaderOfContextSlotsIsNotCalledWhereNoThreadRuns", "[debug]")
+{
+    // A typed call of an instance that reads no thread runs under none, so at a stop there the other
+    // component's `context.get` has no slots to read. The guest goes on as if nobody had asked.
+    auto const dispatch = GENERATE(from_range(isoline::api::availableDispatches()));
+    auto program = Program { dispatch, {}, R"((component
+      (component $reader
+        (core func $get (canon context.get i32 0))
+        (core module $n
+          (import "" "get" (func $get (result i32)))
+          (func $reads (export "reads") (result i32) (call $get)))
+        (core instance $i (instantiate $n (with "" (instance (export "get" (func $get))))))
+        (func (export "reads") (result u32) (canon lift (core func $i "reads"))))
+      (instance (instantiate $reader))
+      (core module $m (func $plain (export "plain") (result i32) (i32.const 5)))
+      (core instance $i (instantiate $m))
+      (func (export "plain") (result u32) (canon lift (core func $i "plain")))))" };
+    program.guest.breakAt(program.component, "plain");
+    auto refusals = std::vector<debug::CallRefusal> {};
+    program.guest.answer = [&](debug::PausedGuest& paused) -> std::optional<Resume> {
+        CHECK(isoline::api::testing::runtimeOf(paused.store()).contextSlots() == nullptr);
+        auto const stopped = paused.frames().front().instance;
+        for (auto const at: { 1U - stopped, stopped })
+        {
+            // Each instance's last function: `reads` after its import, and `plain`.
+            auto const function = paused.function(at, at == stopped ? 0 : 1);
+            REQUIRE(function.has_value());
+            auto results = std::array<isoline::api::Value, 1> {};
+            auto const called = paused.call(*function, {}, results, { .steps = 200 });
+            refusals.push_back(called ? debug::CallRefusal::None : called.error().refusal);
+        }
+        return std::nullopt;
+    };
+    program.start();
+    auto plain = typed::TypedFunction<uint32_t()>::bind(*program.instance, "plain");
+    REQUIRE(plain.has_value());
+    CHECK((*plain)() == 5U);
+    CHECK(refusals == std::vector { debug::CallRefusal::NoThread, debug::CallRefusal::None });
+}
+
 TEST_CASE("ComponentDebug.aStackOfAThreadThatAFailedCallMadeEndsWithTheCall", "[debug]")
 {
     // The host, called by the handler's call, lists the thread which that call made and which ends as it

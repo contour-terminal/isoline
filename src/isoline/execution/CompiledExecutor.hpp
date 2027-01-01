@@ -24,6 +24,7 @@
 #include <isoline/platform/AlternateStack.hpp>
 #include <isoline/platform/ShadowStackStatus.hpp>
 #include <isoline/runtime/Abrupt.hpp>
+#include <isoline/runtime/ContextSlotLease.hpp>
 #include <isoline/runtime/ExecutionMode.hpp>
 #include <isoline/runtime/FloatEnvironment.hpp>
 #include <isoline/runtime/Instantiate.hpp>
@@ -145,6 +146,25 @@ enum class ExecutorError : uint8_t
     NoBackendForHost,
 };
 
+/// Whether CompiledExecutor::invoke() checks that code with inline context slot accesses runs under a
+/// component thread, whose slots the state then holds.
+///
+/// It sees the function invoke() enters alone. Not covered: a typed call (TypedLane), which goes past
+/// invoke() and does not know its callee's module, a call back through the ReentryLane, and what compiled
+/// code calls in another instance. No component call takes the typed lane, and without a thread the state's
+/// slots are zero (runtime::ContextSlotLease), never another thread's.
+enum class ContextThreadCheck : uint8_t
+{
+    Skipped,  ///< A release build: the component runtime runs such an instance only under a thread.
+    Enforced, ///< A debug build.
+};
+
+#ifdef NDEBUG
+inline constexpr auto ThisBuildChecksContextThreads = ContextThreadCheck::Skipped; ///< This build's choice.
+#else
+inline constexpr auto ThisBuildChecksContextThreads = ContextThreadCheck::Enforced; ///< This build's choice.
+#endif
+
 /// The frame rule of the backend @p rows offer for @p architecture.
 /// @param rows The rows: compiler::machine::targetRows(), or a table a test makes.
 /// @param architecture The architecture.
@@ -190,6 +210,9 @@ enum class ExecutorError : uint8_t
 /// every engine: polls at every PollSiteTable site in row order, the callee's entry as FunctionEntry poll →
 /// depth check (one count over every invocation in progress) → stack charge, and the same traps, steps and
 /// stack values as the reference interpreter.
+///
+/// A store takes one compiled executor at a time: each keeps the current thread's context slots in its own
+/// state (runtime::ContextSlotLease, checked).
 ///
 /// It serves one store: the first it prepares an instance in or invokes in (checked), and keeps that store's
 /// ExecutionState, ExecutorRecord and PollGate, shared by the invocations host functions nest
@@ -320,6 +343,8 @@ class CompiledExecutor final: public runtime::ICodeExecutor
         CompiledCodeIndex codeIndex;
         ExecutorRecord record;
         LineAlignedState state;
+        /// Keeps the current thread's context slots in the state, where generated code reaches them.
+        runtime::ContextSlotLease contextSlots;
         /// Per instance address, its binding; null for an instance it did not prepare.
         std::vector<std::unique_ptr<InstanceBinding>> instances;
         /// Its invocations of module functions in progress, nested ones too, but for calls back through the

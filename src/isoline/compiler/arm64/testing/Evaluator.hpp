@@ -203,7 +203,10 @@ class Evaluator
                 if (valueOf(operands[0]) == 0 && !_evaluation.trap)
                 {
                     _evaluation.trap = static_cast<runtime::TrapCode>(valueOf(operands[1]));
-                    _evaluation.subject = valueOf(operands[2]);
+                    // Of an I32, the low half alone: its register's high half may hold anything.
+                    auto const isWord = static_cast<OperandWidth>(valueOf(operands[3])) == OperandWidth::W32;
+                    _evaluation.subject =
+                        valueOf(operands[2]) & (isWord ? uint64_t { 0xFFFF'FFFF } : ~uint64_t { 0 });
                 }
                 return;
             default: ++_evaluation.misunderstood; return;

@@ -96,7 +96,8 @@ namespace detail
                      stackMaps,
                      stackMapSlots,
                      wideValues,
-                     contextReload] = code;
+                     contextReload,
+                     contextSlots] = code;
         hashWord(codeHasher, bytes.size());
         codeHasher.update(bytes);
         hashWords(metadataHasher, functionOffsets);
@@ -156,6 +157,14 @@ namespace detail
         // Hashed only when set too: a module without a cross-instance tail call keeps P5's digests.
         if (contextReload == machine::ContextReload::AfterEveryCall)
             hashWord(metadataHasher, std::to_underlying(contextReload));
+        // And the context slot imports (#576) only where there are some.
+        for (auto const& import: contextSlots)
+        {
+            hashWord(metadataHasher, import.function);
+            hashWord(metadataHasher, std::to_underlying(import.access.direction));
+            hashWord(metadataHasher, std::to_underlying(import.access.width));
+            hashWord(metadataHasher, import.access.slot);
+        }
         // And the vector constants' place only where there are some (P5b D11): code without keeps its digest.
         if (constantPoolBytes != 0)
         {

@@ -82,6 +82,8 @@ AllowedOwners = (
     ("isoline::runtime::MemoryLayoutTable", "isoline_identity's published layouts (P8 D1)"),
     ("isoline::runtime::MemoryLayout", "isoline_identity's layout vocabulary, data only"),
     ("isoline::runtime::isWellFormed", "isoline_identity's layout vocabulary, a constexpr check"),
+    ("isoline::runtime::ContextSlotAccess", "isoline_identity's context slot vocabulary, data only"),
+    ("isoline::runtime::ContextSlotImport", "isoline_identity's context slot vocabulary, data only"),
     ("isoline::compiler::CompileLimits", "isoline_identity's compile-limits vocabulary, data only"),
     ("isoline::compiler::machine::TargetDescription", "isoline_identity's target vocabulary, data only"),
     ("isoline::compiler::machine::CpuFeatures", "isoline_identity's CPU feature set, data only"),

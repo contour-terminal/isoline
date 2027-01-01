@@ -29,8 +29,10 @@
 #include <isoline/object/Payload.hpp>
 #include <isoline/object/Sections.hpp>
 #include <isoline/object/Structure.hpp>
+#include <isoline/runtime/ContextSlot.hpp>
 #include <isoline/runtime/CountingArena.hpp>
 #include <isoline/runtime/ExecutionMode.hpp>
+#include <isoline/runtime/testing/ContextSlotSample.hpp>
 #include <isoline/text/TextLimits.hpp>
 #include <isoline/text/TopLevel.hpp>
 
@@ -40,10 +42,18 @@ namespace isoline::fuzz::objects
 namespace
 {
 
+    /// A sample module, and the context slot imports it is compiled for.
+    struct ModuleRow
+    {
+        std::string_view wat;
+        std::span<runtime::ContextSlotImport const> contextSlots {};
+    };
+
     /// The sample modules: the first is the fixture's, which the payload mode checks against. They cover
-    /// calls, an import, a memory, a table and a jump table, and a module with none of them.
-    constexpr auto Modules = std::to_array<std::string_view>({
-        R"((module
+    /// calls, an import, a memory, a table and a jump table, a module with none of them, and context slot
+    /// imports.
+    constexpr auto Modules = std::to_array<ModuleRow>({
+        { .wat = R"((module
   (import "host" "f" (func $host (param i32) (result i32)))
   (memory 1) (table 2 funcref)
   (type $t (func (param i32) (result i32)))
@@ -53,9 +63,11 @@ namespace
   (func $call (param i32) (result i32) (call $host (call_indirect (type $t) (local.get 0) (i32.const 1))))
   (func $switch (param i32) (result i32)
     (block $b (block $a (br_table $a $b (local.get 0))) (return (i32.const 10))) (i32.const 20))
-))",
-        R"((module))",
-        R"((module (func (export "id") (param i64) (result i64) (local.get 0))))",
+))" },
+        { .wat = R"((module))" },
+        { .wat = R"((module (func (export "id") (param i64) (result i64) (local.get 0))))" },
+        { .wat = runtime::testing::ContextSlotModule,
+          .contextSlots = runtime::testing::ContextSlotModuleList },
     });
 
     /// The cap of the limits below: the payload's, the object's.
@@ -92,15 +104,26 @@ namespace
         return Sample { .bytes = std::move(*bytes), .module = std::move(*loaded) };
     }
 
-    /// The code of @p module compiled for @p config.
-    [[nodiscard]] compiler::CompiledCode compiledCode(validate::ValidatedModule const& module,
-                                                      compiler::CompileConfig const& config)
+    /// The source of the core module @p moduleHash names, compiled for @p contextSlots.
+    [[nodiscard]] cache::CoreModuleSource sourceOf(cache::Digest const& moduleHash,
+                                                   std::span<runtime::ContextSlotImport const> contextSlots)
+    {
+        return cache::CoreModuleSource { .moduleHash = moduleHash,
+                                         .contextSlots = { contextSlots.begin(), contextSlots.end() } };
+    }
+
+    /// The code of @p module compiled for @p config and @p contextSlots.
+    [[nodiscard]] compiler::CompiledCode compiledCode(
+        validate::ValidatedModule const& module,
+        std::span<runtime::ContextSlotImport const> contextSlots,
+        compiler::CompileConfig const& config)
     {
         auto const target = compiler::machine::createTarget(config.target);
         Require(target.has_value());
         auto arena = runtime::CountingArena { uint64_t { 1 } << 32, *std::pmr::new_delete_resource() };
         auto const cancellation = compiler::CompileCancellation {};
-        auto code = compiler::Compiler { config, **target, arena, cancellation }.compile(module);
+        auto code =
+            compiler::Compiler { config, **target, arena, cancellation }.compile(module, contextSlots);
         Require(code.has_value());
         return std::move(*code);
     }
@@ -332,7 +355,8 @@ namespace
                                                              std::size_t room,
                                                              ByteMutator mutate)
     {
-        if (!std::holds_alternative<cache::CoreModuleSource>(view.source) || view.moduleBytes.empty())
+        auto const* const core = std::get_if<cache::CoreModuleSource>(&view.source);
+        if (core == nullptr || view.moduleBytes.empty())
             return std::nullopt;
         auto sections = framedSectionsOf(view.payload);
         if (!sections)
@@ -346,7 +370,7 @@ namespace
             return std::nullopt;
         auto const hash = cache::hashModule(moduleBytes);
         hashSection->body.assign(hash.begin(), hash.end());
-        return MutatedModule { .source = cache::CoreModuleSource { hash },
+        return MutatedModule { .source = sourceOf(hash, core->contextSlots),
                                .moduleBytes = std::move(moduleBytes),
                                .payload = framedPayload(*sections) };
     }
@@ -372,7 +396,7 @@ std::expected<std::unique_ptr<execution::ISealedCode>, execution::CodeMemoryErro
 
 ObjectFixture makeObjectFixture()
 {
-    auto sample = sampleOf(Modules[0]);
+    auto sample = sampleOf(Modules[0].wat);
     auto configs = std::vector<compiler::CompileConfig> {};
     for (auto const architecture:
          { compiler::machine::Architecture::X64, compiler::machine::Architecture::Arm64 })
@@ -432,6 +456,12 @@ std::expected<SplicedLoad, std::string> loadSpliced(ObjectFixture const& fixture
                      ? std::span<std::byte const> {}
                      : std::span<std::byte const> { fixture.moduleBytes },
     };
+    // The object is loaded for the list its source names, so that only a payload of another list is refused
+    // for it.
+    auto const* const core = std::get_if<cache::CoreModuleSource>(&source);
+    auto const contextSlots = core != nullptr
+                                  ? std::span<runtime::ContextSlotImport const> { core->contextSlots }
+                                  : std::span<runtime::ContextSlotImport const> {};
     // Sealing an input that is near the limit can overshoot it (the engine's identity may encode longer than
     // the input's own); sealObject() aborts on that, so it is no object this target can load.
     auto contents = cache::ObjectContents { .source = source,
@@ -456,8 +486,9 @@ std::expected<SplicedLoad, std::string> loadSpliced(ObjectFixture const& fixture
     auto const route = !input.empty() && (std::to_integer<unsigned>(input.back()) & 1U) != 0
                            ? LoadRoute::TrustedChannel
                            : LoadRoute::Verified;
-    auto const loaded = route == LoadRoute::TrustedChannel ? fixture.engine->loadPrecompiled(*channel, caller)
-                                                           : fixture.engine->loadPrecompiled(sealed, caller);
+    auto const loaded = route == LoadRoute::TrustedChannel
+                            ? fixture.engine->loadPrecompiled(*channel, caller, contextSlots)
+                            : fixture.engine->loadPrecompiled(sealed, caller, contextSlots);
     auto const sealsAfter = fixture.codeMemory->seals();
     if (loaded.has_value())
     {
@@ -618,16 +649,17 @@ std::vector<ObjectSeed> objectSeeds(ObjectFixture const& fixture)
             .target = config.target,
         });
         auto const architecture = architectureLabel(config.target.architecture);
-        for (auto const [index, wat]: core::views::enumerate(Modules))
+        for (auto const [index, row]: core::views::enumerate(Modules))
         {
-            auto const sample = sampleOf(wat);
+            auto const sample = sampleOf(row.wat);
             auto const moduleHash = cache::hashModule(sample.bytes);
-            auto payload = object::encodePayload(compiledCode(*sample.module, config), moduleHash);
+            auto payload =
+                object::encodePayload(compiledCode(*sample.module, row.contextSlots, config), moduleHash);
             seeds.push_back(seedOf(
                 std::format("payload-{}-{}", architecture, index), ObjectMode::DecodePayload, payload));
             auto const sealed =
                 cache::sealObject(fixture.key,
-                                  cache::ObjectContents { .source = cache::CoreModuleSource { moduleHash },
+                                  cache::ObjectContents { .source = sourceOf(moduleHash, row.contextSlots),
                                                           .identity = identity,
                                                           .moduleBytes = sample.bytes,
                                                           .payload = std::move(payload) });
@@ -637,17 +669,18 @@ std::vector<ObjectSeed> objectSeeds(ObjectFixture const& fixture)
     }
     if (!fixture.engine)
         return seeds;
-    for (auto const [index, wat]: core::views::enumerate(Modules))
+    for (auto const [index, row]: core::views::enumerate(Modules))
     {
-        auto const sample = sampleOf(wat);
-        auto payload = fixture.engine->precompile(sample.bytes);
-        Require(payload.has_value());
+        auto const sample = sampleOf(row.wat);
+        auto precompiled = fixture.engine->precompileWithProof(sample.bytes, row.contextSlots);
+        Require(precompiled.has_value());
+        auto& payload = precompiled->payload;
         auto const sealed = cache::sealObject(
             fixture.key,
-            cache::ObjectContents { .source = cache::CoreModuleSource { cache::hashModule(sample.bytes) },
+            cache::ObjectContents { .source = sourceOf(cache::hashModule(sample.bytes), row.contextSlots),
                                     .identity = fixture.engine->identity(),
                                     .moduleBytes = sample.bytes,
-                                    .payload = *payload });
+                                    .payload = payload });
         seeds.push_back(seedOf(std::format("load-{}", index), ObjectMode::LoadPrecompiled, sealed.bytes()));
         if (index != 0)
             continue;
@@ -659,7 +692,7 @@ std::vector<ObjectSeed> objectSeeds(ObjectFixture const& fixture)
                                         cache::EmbeddedCoreModuleSource { .componentHash = {}, .ordinal = 0 },
                                     .identity = fixture.engine->identity(),
                                     .moduleBytes = {},
-                                    .payload = std::move(*payload) });
+                                    .payload = std::move(payload) });
         seeds.push_back(seedOf("load-embedded", ObjectMode::LoadPrecompiled, embedded.bytes()));
     }
     return seeds;

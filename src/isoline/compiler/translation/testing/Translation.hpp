@@ -30,6 +30,7 @@
 #include <isoline/compiler/intermediate/Verifier.hpp>
 #include <isoline/compiler/optimization/PassTable.hpp>
 #include <isoline/compiler/translation/Translator.hpp>
+#include <isoline/runtime/ContextSlot.hpp>
 #include <isoline/runtime/ExecutionMode.hpp>
 #include <isoline/runtime/MemoryLayout.hpp>
 #include <isoline/validate/ValidatedModule.hpp>
@@ -74,6 +75,8 @@ struct Options
     isoline::FeatureSet features = translatedFeatures();
     /// Whether the observer-only poll sites are emitted.
     ObserverPolls observerPolls = ObserverPolls::Omitted;
+    /// The imports that are context slot accesses (TranslationInput::contextSlots).
+    std::vector<runtime::ContextSlotImport> contextSlots {};
 };
 
 /// One function's translation, with the arena and module it lives on.
@@ -126,7 +129,8 @@ inline std::unique_ptr<Translated> translateOf(std::vector<std::byte> const& byt
                            .features = options.features,
                            .observerPolls = options.observerPolls,
                            .exceptionSites = isoline::compiler::translation::ExceptionSites::None,
-                           .tracedReferences = tracedReferencesFor(options.features, compiledFeatures()) },
+                           .tracedReferences = tracedReferencesFor(options.features, compiledFeatures()),
+                           .contextSlots = options.contextSlots },
         result->memory);
     if (!translated)
     {
@@ -162,6 +166,47 @@ inline ModuleBuilder oneFunction(FuncType const& type, std::vector<ValueType> lo
     auto builder = ModuleBuilder {};
     builder.type(type).function(0, std::move(locals), std::move(body));
     return builder;
+}
+
+/// The list (Options::contextSlots) that makes function 0 of a module the access of @p direction, @p width
+/// and
+/// @p slot.
+inline std::vector<runtime::ContextSlotImport> contextSlotOf(runtime::ContextSlotDirection direction,
+                                                             runtime::ContextSlotWidth width,
+                                                             uint8_t slot)
+{
+    return { { .function = 0, .access = { .direction = direction, .width = width, .slot = slot } } };
+}
+
+/// A module whose function makes every context slot access, and the list that makes its calls accesses.
+struct ContextSlotSample
+{
+    ModuleBuilder module;                         ///< The module; its function is its code index 0.
+    std::vector<runtime::ContextSlotImport> list; ///< Its Options::contextSlots.
+};
+
+/// The ContextSlotSample: a get and a set of an i32 in slot 0, then of an i64 in slot 1.
+inline ContextSlotSample contextSlotSample()
+{
+    using enum runtime::ContextSlotDirection;
+    using enum runtime::ContextSlotWidth;
+    auto module = ModuleBuilder {};
+    module.type(FuncType { .params = {}, .results = { binary::I32 } });
+    module.type(FuncType { .params = { binary::I32 }, .results = {} });
+    module.type(FuncType { .params = {}, .results = { binary::I64 } });
+    module.type(FuncType { .params = { binary::I64 }, .results = {} });
+    module.type(FuncType { .params = {}, .results = {} });
+    for (auto const type: std::views::iota(uint32_t { 0 }, uint32_t { 4 }))
+        module.importFunction("m", "f", type);
+    using binary::testing::call;
+    module.function(4, {}, binary::testing::code({ call(0), call(1), call(2), call(3) }));
+    return ContextSlotSample {
+        .module = std::move(module),
+        .list = { { .function = 0, .access = { .direction = Get, .width = Bits32, .slot = 0 } },
+                  { .function = 1, .access = { .direction = Set, .width = Bits32, .slot = 0 } },
+                  { .function = 2, .access = { .direction = Get, .width = Bits64, .slot = 1 } },
+                  { .function = 3, .access = { .direction = Set, .width = Bits64, .slot = 1 } } }
+    };
 }
 
 /// The lines of @p text, as views into it: it must outlive them.

@@ -981,6 +981,45 @@ TEST_CASE("Arm64Memory.callIndirectChecksInTheReferenceOrder")
           > positionOf(selection.instructions, "TrapIf"));
 }
 
+TEST_CASE("Arm64Memory.tableTrapsNameTheCountdownAfterTheirOwnOperands")
+{
+    // A trap_countdown before the table's checks, in place of the store translation makes before the call:
+    // each of their trap sites names the countdown last, a null slot's after its index's width.
+    namespace intermediate = isoline::compiler::intermediate;
+    using isoline::compiler::arm64::OperandWidth;
+    auto options = SelectionOptions {};
+    options.frame = isoline::compiler::arm64::testing::FrameRewrite::None;
+    options.rewrite = [](intermediate::Function& function) {
+        auto builder = intermediate::Builder { function };
+        for (auto const index: std::views::iota(uint32_t { 0 }, function.instructionCount()))
+            if (auto& instruction = function.instruction(index);
+                instruction.operation == intermediate::Operation::StoreContext)
+            {
+                instruction.operation = intermediate::Operation::TrapCountdown;
+                builder.replaceImmediates(index, {});
+            }
+    };
+    for (auto const& [index, width]: { std::pair { std::string_view { "i32" }, OperandWidth::W32 },
+                                       std::pair { std::string_view { "i64" }, OperandWidth::X64 } })
+    {
+        CAPTURE(index);
+        auto const selection = selectionOf(std::format(R"((module (type $t (func)) (table {0} 2 funcref)
+  (func (param {0} i32)
+    (loop $l (call_indirect (type $t) (local.get 0)) (br_if $l (local.get 1))))))",
+                                                       index),
+                                           options);
+        auto const& instructions = selection.instructions;
+        INFO(joined(namesOf(*selection.selected->function)));
+        auto const& ofSize = instructions[positionOf(instructions, "TrapIfSubject")];
+        auto const& ofNull = instructions[positionOf(instructions, "TrapIfZeroSubject")];
+        REQUIRE(ofSize.operands.size() == 4);
+        REQUIRE(ofNull.operands.size() == 5);
+        CHECK(immediateAt(ofNull, 3) == std::to_underlying(width));
+        CHECK(registerAt(ofNull, 4) == registerAt(ofSize, 3));
+        CHECK(registerAt(ofNull, 4) != registerAt(ofNull, 2));
+    }
+}
+
 TEST_CASE("Arm64Memory.speculationBarrierOnlyWhereAskedFor")
 {
     // Ruling 2026-12-12 (arm64's clamp without csdb): every Spectre clamp is a csel of the zero register; by

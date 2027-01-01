@@ -1016,7 +1016,7 @@ TEST_CASE("X86_64TailCall.poppedBytesPastTheCapAreRefused")
         auto arena =
             isoline::runtime::CountingArena { uint64_t { 1 } << 32U, *std::pmr::new_delete_resource() };
         auto const cancellation = isoline::compiler::CompileCancellation {};
-        return isoline::compiler::Compiler { config, **target, arena, cancellation }.compile(module);
+        return isoline::compiler::Compiler { config, **target, arena, cancellation }.compile(module, {});
     };
     // Six of the parameters go in registers; the rest take 8 bytes each, the area rounded up to 16.
     constexpr auto Registers = std::size_t { 6 };

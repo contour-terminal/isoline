@@ -8,25 +8,31 @@
 #include <string>
 #include <string_view>
 #include <variant>
+#include <vector>
 
 #include <isoline/api/EngineIdentity.hpp>
 #include <isoline/cache/BuildIdentity.hpp>
 #include <isoline/cache/Digest.hpp>
 #include <isoline/cache/KeyId.hpp>
+#include <isoline/runtime/ContextSlot.hpp>
 
 namespace isoline::cache
 {
 
-/// A core module the embedder compiles as it is: named by the SHA-256 of its bytes (D4).
+/// A core module the embedder compiles as it is: named by the SHA-256 of its bytes (D4), and by the imports
+/// its code takes for context slot accesses, since the same bytes compiled for another list are other code.
 struct CoreModuleSource
 {
-    Digest moduleHash; ///< hashModule() of the module's bytes.
+    Digest moduleHash {}; ///< hashModule() of the module's bytes.
+    /// The list the code is compiled for (api::Engine::load()): empty for a module loaded alone.
+    std::vector<runtime::ContextSlotImport> contextSlots {};
 
-    /// Two sources are equal when their hashes are.
+    /// Two sources are equal when their hashes and lists are.
     [[nodiscard]] bool operator==(CoreModuleSource const&) const = default;
 };
 
-/// A core module embedded in a component: named by the component's hash and its ordinal there (D4).
+/// A core module embedded in a component: named by the component's hash and its ordinal there (D4), which
+/// with the build fix its context slot imports too.
 struct EmbeddedCoreModuleSource
 {
     Digest componentHash;  ///< The SHA-256 of the component's bytes.
@@ -55,13 +61,15 @@ struct CacheKey
 
 /// What every cache key's hash begins with: the derivation's name and version, which a change to what the key
 /// hashes, or how, bumps.
-inline constexpr auto CacheKeyDomain = std::string_view { "isoline-cache-key-v1" };
+inline constexpr auto CacheKeyDomain = std::string_view { "isoline-cache-key-v2" };
 
 /// The key of the entry holding the code of @p source, compiled by build @p build for an engine of
 /// @p identity, sealed by the key holder @p keyId (D4): SHA-256(CacheKeyDomain ‖ keyId ‖ source ‖ build ‖
 /// encodeIdentity(identity)), where a source is its alternative's index as one byte (0 a core module, 1 an
-/// embedded one), then its hash, and for an embedded module its ordinal as four bytes, little-endian. Every
-/// input that decides what the code is, or whose entry it is, is in it (spec §14 rule 4), so that two
+/// embedded one), then its hash, and for an embedded module its ordinal as four bytes, little-endian, for a
+/// core module the number of its context slot imports as four bytes, then eight bytes for each: the function
+/// index, little-endian, the direction (0 a get, 1 a set), the width (0 i32, 1 i64), the slot and a zero.
+/// Every input that decides what the code is, or whose entry it is, is in it (spec §14 rule 4), so that two
 /// differing in any of them never share an entry.
 /// @param keyId The key holder's key id (MacKey::id()).
 /// @param source The module the code was compiled from.

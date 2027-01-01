@@ -44,6 +44,7 @@ ExecutionState typedHostFrame 264 40
 ExecutionState gcHeap 304 8
 ExecutionState shadowStackSave 312 1
 ExecutionState shadowStackSavePadding 313 7
+ExecutionState contextSlots 320 16
 InstanceContext memory0 0 8
 InstanceContext memories 8 8
 InstanceContext tables 16 8

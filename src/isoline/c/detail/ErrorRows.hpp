@@ -443,6 +443,9 @@ struct EnumErrorRows<runtime::LinkErrorCode>
         { runtime::LinkErrorCode::IncompatibleImportType,
           ISOLINE_ERROR_INCOMPATIBLE_IMPORT,
           runtime::specMessage(runtime::LinkErrorCode::IncompatibleImportType) },
+        { runtime::LinkErrorCode::ContextSlotMismatch,
+          ISOLINE_ERROR_INCOMPATIBLE_IMPORT,
+          runtime::specMessage(runtime::LinkErrorCode::ContextSlotMismatch) },
     });
 };
 
@@ -759,6 +762,16 @@ struct ErrorRow<api::PrecompiledRefused>
         return { .code = ISOLINE_ERROR_PRECOMPILED_REFUSED,
                  .detail = detailOf(ISOLINE_ERROR_PRECOMPILED_REFUSED, error.reason),
                  .message = api::describe(api::LoadError { error }) };
+    }
+};
+
+/// Context slot imports that do not fit their module. No C caller gives any: a component's loader does.
+template <>
+struct ErrorRow<api::ContextSlotImportsRefused>
+{
+    static auto report(api::ContextSlotImportsRefused const& error) -> ErrorReport
+    {
+        return { .code = ISOLINE_ERROR_INVALID_ARGUMENT, .message = api::describe(api::LoadError { error }) };
     }
 };
 

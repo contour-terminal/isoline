@@ -23,6 +23,7 @@
 #include <isoline/interpreter/Dispatch.hpp>
 #include <isoline/platform/AlternateStack.hpp>
 #include <isoline/platform/ShadowStackStatus.hpp>
+#include <isoline/runtime/ContextSlot.hpp>
 #include <isoline/runtime/FloatEnvironment.hpp>
 #include <isoline/runtime/Instantiate.hpp>
 #include <isoline/runtime/Limits.hpp>
@@ -71,9 +72,10 @@ struct EngineRow
     /// constructor checks of it beyond the feature set's closure.
     bool (*admits)(EngineConfig const& config);
     /// The code the engine runs @p module with, made under @p config (whose identity is @p identity, which a
-    /// compile is configured by), a compile polling @p cancellation; null for an engine that runs the
-    /// validated module itself.
+    /// compile is configured by), a compile taking the imports @p contextSlots for context slot accesses and
+    /// polling @p cancellation; null for an engine that runs the validated module itself.
     CodeOutcome (*code)(validate::ValidatedModule const& module,
+                        std::span<runtime::ContextSlotImport const> contextSlots,
                         EngineConfig const& config,
                         EngineIdentity const& identity,
                         compiler::CompileCancellation const& cancellation);

@@ -79,9 +79,9 @@ while building it are folded in.
   type arena, charged to the store's live-bytes budget before it grows and released when destroyed, so
   destroying one never recurses.
 - **D10, core modules validated decode-only, loaded after, keyed by hash and ordinal.** Validation never
-  compiles; only a component that validated reaches `ICoreModuleLoader::load(CoreModuleKey, bytes)`, so a
-  cache (P8) serves compiled modules by the component's SHA-256 and the module's ordinal, and by the
-  engine's identity, which load checks.
+  compiles; only a component that validated reaches `ICoreModuleLoader::load(CoreModuleKey, bytes, contextSlots)`,
+  so a cache (P8) serves compiled modules by the component's SHA-256 and the module's ordinal, and by the
+  engine's identity, which load checks, as it checks the context slot imports the module was loaded with (#576).
 - **D11, async decoded, refused, its seams reserved.** Superseded by P12: the asynchronous half is built on
   those seams and turned on (below).
 - **D12, conformance.** The component model's, wasm-tools' and a curated list of Wasmtime's suites run
@@ -107,6 +107,22 @@ Rulings made while building, each binding for what follows:
   into a budget of that cap within the store's (every charge taken from both, whole or not at all), so an
   embedder bounds what an extension passes to one host call (Contour's `maxHostCallBytes`) apart from what it
   holds in all (`maxLiveValueBytes`, Contour's `maxRenderBytes`); a breach traps `HostCallBytes`.
+
+### Context slots are read and written inline
+
+A program built for `wasm32-wasip3` keeps its C stack pointer in the current thread's context slot 0 and reaches it
+through two imports, which its component binds to `canon context.get` and `context.set` (#576). The compiled engine
+makes a direct call of such an import a load or a store ([compiler.md](../compiler.md#context-slots-inline)):
+
+- **`Component::load()` builds its plans before it loads the core modules.** The validated component is enough for
+  them, and from them `runtime::contextSlotImportsOf()` gives each core module the imports that are always the same
+  built-in, slot and type. A module that leaves the analysis, exported from the component or passed between components, gets an empty
+  list, and its imports stay ordinary calls, which are correct and slower.
+- **The loader passes the list on** (D10), and the component refuses a module that comes back with another one.
+- **Each component thread owns its two slots** (`Thread`); while it is the innermost one, the compiled engine's
+  execution state holds them. The scheduler publishes every change of the innermost thread to the core store, which
+  copies the slots out and in, 16 bytes each way.
+- **`context.get` and `context.set` cost no step and no frame**, in any engine.
 
 ## Measured against Contour's codec
 

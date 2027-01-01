@@ -353,18 +353,22 @@ namespace expansionRows
     inline constexpr auto Zero = slot(ExpansionSlot::Zero);            ///< The zero register.
 
     // A subject trap's operands: its condition (TrapIfSubject) or the register it tests (TrapIfZeroSubject),
-    // its code, subject and, where it stores one, countdown; x16 its pending word.
+    // its code, subject, for TrapIfZeroSubject the subject's width, and, where it stores one, countdown; x16
+    // its pending word, then a zero-extended subject.
     inline constexpr auto TrapTested = slot(ExpansionSlot::Operand0); ///< b.cond's condition, cbz's register.
-    inline constexpr auto TrapSubject = slot(ExpansionSlot::Operand2);    ///< The subject's register.
-    inline constexpr auto TrapCountdown = slot(ExpansionSlot::Operand3);  ///< The step countdown's, if named.
-    inline constexpr auto PendingScratch = slot(ExpansionSlot::Scratch0); ///< x16: the pending word.
+    inline constexpr auto TrapSubject = slot(ExpansionSlot::Operand2);   ///< The subject's register.
+    inline constexpr auto TrapCountdown = slot(ExpansionSlot::Operand3); ///< The step countdown's, if named.
+    inline constexpr auto ZeroTrapCountdown = slot(ExpansionSlot::Operand4); ///< TrapIfZeroSubject's.
+    inline constexpr auto PendingScratch = slot(ExpansionSlot::Scratch0);    ///< x16: the pending word.
     /// The pending word's halves.
     inline constexpr auto PendingWordLow =
         tableImmediate(std::to_underlying(TrapSiteImmediate::PendingWordLow));
     inline constexpr auto PendingWordHigh =
         tableImmediate(std::to_underlying(TrapSiteImmediate::PendingWordHigh));
-    /// Where the pseudo names the step countdown (its operand 3).
+    /// Where the pseudo names the step countdown (its last operand).
     inline constexpr auto Counted = machine::ExpansionFacts { machine::ExpansionFact::CountdownOperand };
+    /// Where TrapIfZeroSubject's subject is an I32.
+    inline constexpr auto SubjectIsWord = machine::ExpansionFacts { machine::ExpansionFact::WordSubject };
 
     // A trap's operands (#541's L1): Trap's code; TrapIf's condition, TrapIfZero's tested register (its width
     // its immediate 2) and TrapIfPending's status, each first, then the code and, where the site stores one,

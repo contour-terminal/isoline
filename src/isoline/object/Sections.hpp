@@ -26,6 +26,7 @@
 #include <isoline/compiler/machine/FaultSiteLocation.hpp>
 #include <isoline/compiler/machine/WideValues.hpp>
 #include <isoline/object/PayloadError.hpp>
+#include <isoline/runtime/ContextSlot.hpp>
 #include <isoline/runtime/Trap.hpp>
 
 namespace isoline::object
@@ -70,10 +71,11 @@ enum class SectionId : uint8_t
     TailCodeOffsets,    ///< CompiledCode::tailCodeOffsets.
     TypedEntryOffsets,  ///< CompiledCode::typedEntryOffsets.
     HostAdapterOffsets, ///< CompiledCode::hostAdapterOffsets.
+    ContextSlots,       ///< CompiledCode::contextSlots.
 };
 
 /// The last SectionId enumerator; it must name whichever enumerator is listed last above.
-inline constexpr auto LastSectionId = SectionId::HostAdapterOffsets;
+inline constexpr auto LastSectionId = SectionId::ContextSlots;
 
 /// Appends one section's bytes (without its id and length) for @p code compiled from the module @p moduleHash
 /// names.
@@ -134,6 +136,10 @@ namespace detail
     template <>
     inline constexpr auto LastEnumeratorOf<compiler::machine::ContextReload> =
         compiler::machine::LastContextReload;
+    template <>
+    inline constexpr auto LastEnumeratorOf<runtime::ContextSlotDirection> = runtime::LastContextSlotDirection;
+    template <>
+    inline constexpr auto LastEnumeratorOf<runtime::ContextSlotWidth> = runtime::LastContextSlotWidth;
 
     /// An enumeration a field may hold: one whose last enumerator is listed above.
     template <typename Enum>
@@ -326,6 +332,15 @@ namespace detail
     {
         auto& [codeOffset, firstSlot, slotCount, opaqueCount] = entry;
         return std::tie(codeOffset, firstSlot, slotCount, opaqueCount);
+    }
+
+    template <typename Import>
+        requires std::same_as<std::remove_const_t<Import>, runtime::ContextSlotImport>
+    [[nodiscard]] constexpr auto fieldsOf(Import& import) noexcept
+    {
+        auto& [function, access] = import;
+        auto& [direction, width, slot] = access;
+        return std::tie(function, direction, width, slot);
     }
 
     /// The fewest bytes a row of @p Row takes: one per field, as no field encodes in fewer.
@@ -568,6 +583,10 @@ inline constexpr auto PayloadSections = std::to_array<SectionRow>({
       .name = "HostAdapterOffsets",
       .encode = &detail::writeRows<&compiler::CompiledCode::hostAdapterOffsets>,
       .decode = &detail::readRows<&compiler::CompiledCode::hostAdapterOffsets> },
+    { .id = SectionId::ContextSlots,
+      .name = "ContextSlots",
+      .encode = &detail::writeRows<&compiler::CompiledCode::contextSlots>,
+      .decode = &detail::readRows<&compiler::CompiledCode::contextSlots> },
 });
 
 static_assert(detail::coversEverySectionInOrder(PayloadSections),

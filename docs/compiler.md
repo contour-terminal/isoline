@@ -226,6 +226,44 @@ no steps, so every poll takes the slow path. One `ExecutionState` serves a store
 entry saves the entry stack pointer, the depth and the stack values on its own C++ frame, and both exits
 restore them; a nested entry carries on the caller's depth.
 
+### Context slots, inline
+
+`compile()` takes a list of *context slot imports* (`runtime::ContextSlotImport`: a function import, get or set, slot 0
+or 1, `i32` or `i64`), which `component::api::Component::load()` finds: the imports that every place able to
+instantiate the module binds to the same `canon context.get` or `context.set` (#576). A direct call of a listed import,
+a tail call included, is no call: the translator emits one of four operations, `context_slot_get32`,
+`context_slot_get64`, `context_slot_set32` and `context_slot_set64`, whose immediate is the slot.
+
+The slots of the component thread whose code runs lie in the execution state itself, `ExecutionState::contextSlots`, its
+last field, so an access needs no address first:
+
+| Operation | x86-64 | arm64 |
+|---|---|---|
+| `context_slot_get32` | `mov r32, [r15 + slot]` | `ldr x, [x28, #slot]` |
+| `context_slot_get64` | `mov r64, [r15 + slot]` | `ldr x, [x28, #slot]` |
+| `context_slot_set32` | `mov r32, r32; mov [r15 + slot], r64` | `mov w, w; str x, [x28, #slot]` |
+| `context_slot_set64` | `mov [r15 + slot], r64` | `str x, [x28, #slot]` |
+
+- **A set writes all 64 bits**, an `i32` zero-extended first, by a move that is left out where the high half is known to
+  be zero. On arm64 a get of an `i32` reads all 64 too: the M1 Max forwards a store to a load of the same width only (a
+  loop of one get and one set takes 1.7 cycles so, and 6.8 with `ldr w`). The register's high half may then be dirty, as
+  any `i32`'s may.
+- **No step, no frame, no reload.** An access charges nothing, in any engine, so the countdown is not stored before it
+  and the context is not loaded again after it. Loops and function entries still poll.
+- **A get reads memory and a set writes it**, for the optimizer's order of effects. A callee may switch component
+  threads, so no value of a slot is kept across a call. Neither moves what is known of linear memory's bytes.
+- **The state follows the thread.** The executor holds a `runtime::ContextSlotLease` on its store:
+  `Store::setContextSlots()`, which the component scheduler calls wherever the innermost thread changes, copies the two
+  slots out to the thread that stops and in from the one that starts. While a thread runs, the state holds the live
+  slots, and `Store::contextSlots()` gives them to every other reader.
+- **The list is part of the code.** `CompiledCode::contextSlots` records it, a precompiled object and the cache's key
+  carry it, and instantiation refuses a listed import that is bound to anything else
+  (`LinkErrorCode::ContextSlotMismatch`).
+
+An indirect call, and an import that is not listed, take the host-call path, which reads or writes the same slots
+(`runtime::callContextSlot()`). A caller of a small function still counts a listed import's call in it as a call
+(*Calls of a leaf*, above), and reloads its context. [performance.md](performance.md) has the times.
+
 ## Typed entries
 
 The host calls a function in one of two ways. `Store::call()` goes through the entry trampoline and the function's

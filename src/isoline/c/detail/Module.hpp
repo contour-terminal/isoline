@@ -17,6 +17,7 @@
 #include <isoline/c/detail/Handles.hpp>
 #include <isoline/c/detail/Object.hpp>
 #include <isoline/c/isoline.h>
+#include <isoline/runtime/ContextSlot.hpp>
 
 namespace isoline::c::detail
 {
@@ -27,9 +28,13 @@ namespace isoline::c::detail
 
 /// Loads @p bytes, @p size of them, with @p engine: the size is checked against the engine's module byte
 /// limit before a byte is read.
+/// @param contextSlots Its context slot imports (api::Engine::load()): none for a module loaded alone.
 /// @return The module; or why it was refused, owned by the caller, naming the proposal that would admit it
 ///         (isoline_error_feature()) where one would. Throws std::bad_alloc when the host has no memory.
-[[nodiscard]] auto loadModule(api::Engine const& engine, uint8_t const* bytes, std::size_t size)
+[[nodiscard]] auto loadModule(api::Engine const& engine,
+                              uint8_t const* bytes,
+                              std::size_t size,
+                              std::span<runtime::ContextSlotImport const> contextSlots = {})
     -> std::expected<api::Module, isoline_error_t*>;
 
 /// A module as the C API holds it: the loaded module, the engine that loaded it, and, on an engine that

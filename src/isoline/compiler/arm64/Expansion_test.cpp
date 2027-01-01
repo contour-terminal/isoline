@@ -74,8 +74,8 @@ constexpr auto TrapSiteModule = std::string_view { R"((module
     (local.get $s))
 ))" };
 
-/// One subject trap expanded alone: its pseudo, its condition or tested register, code, subject and, where it
-/// stores one, countdown.
+/// One subject trap expanded alone: its pseudo, its condition or tested register, code, subject, for
+/// TrapIfZeroSubject the subject's width, and, where it stores one, countdown.
 struct TrapSubjectCase
 {
     std::string_view name;                           ///< How the record names it.
@@ -84,6 +84,7 @@ struct TrapSubjectCase
     isoline::runtime::TrapCode code;                 ///< Its trap.
     arm64::GeneralRegister subject;                  ///< The subject's register.
     std::optional<arm64::GeneralRegister> countdown; ///< The countdown's register, where the site stores it.
+    std::optional<arm64::OperandWidth> width {};     ///< The subject's width, where the pseudo names it.
 };
 
 /// A register operand of @p reg, as the register allocator leaves a Use.
@@ -119,13 +120,30 @@ struct TrapSubjectCase
           .tested = allocated(GeneralRegister::X2),
           .code = TrapCode::UninitializedElement,
           .subject = GeneralRegister::X4,
-          .countdown = std::nullopt },
+          .countdown = std::nullopt,
+          .width = arm64::OperandWidth::X64 },
         { .name = "TrapIfZeroSubject x6 UninitializedElement x7 countdown x15",
           .pseudo = arm64::Pseudo::TrapIfZeroSubject,
           .tested = allocated(GeneralRegister::X6),
           .code = TrapCode::UninitializedElement,
           .subject = GeneralRegister::X7,
-          .countdown = GeneralRegister::X15 },
+          .countdown = GeneralRegister::X15,
+          .width = arm64::OperandWidth::X64 },
+        // An i32 subject, zero-extended by the site (#576).
+        { .name = "TrapIfZeroSubject x2 UninitializedElement w4",
+          .pseudo = arm64::Pseudo::TrapIfZeroSubject,
+          .tested = allocated(GeneralRegister::X2),
+          .code = TrapCode::UninitializedElement,
+          .subject = GeneralRegister::X4,
+          .countdown = std::nullopt,
+          .width = arm64::OperandWidth::W32 },
+        { .name = "TrapIfZeroSubject x6 UninitializedElement w7 countdown x15",
+          .pseudo = arm64::Pseudo::TrapIfZeroSubject,
+          .tested = allocated(GeneralRegister::X6),
+          .code = TrapCode::UninitializedElement,
+          .subject = GeneralRegister::X7,
+          .countdown = GeneralRegister::X15,
+          .width = arm64::OperandWidth::W32 },
     });
     auto texts = std::vector<std::pair<std::string, std::string>> {};
     for (auto const& trapCase: cases)
@@ -138,6 +156,8 @@ struct TrapSubjectCase
             machine::Immediate { .value = std::to_underlying(trapCase.code) },
             allocated(trapCase.subject),
         };
+        if (trapCase.width)
+            operands.emplace_back(machine::Immediate { .value = std::to_underlying(*trapCase.width) });
         if (trapCase.countdown)
             operands.push_back(allocated(*trapCase.countdown));
         auto const instruction = function.append(block, arm64::opcodeOf(trapCase.pseudo), operands);
@@ -902,7 +922,9 @@ TEST_CASE("Arm64Expansion.trapSubjectEmitsTheOldBytes")
         CHECK(arm64::hasExpansionRow(pseudo));
         CHECK(machine::isWellFormedExpansion(arm64::expansionRowOf(pseudo).used())
               == machine::ExpansionWellFormedness::Ok);
-        CHECK(machine::deferredSectionOf(arm64::expansionRowOf(pseudo).used(), 0).size() == 6);
+        // TrapIfZeroSubject's site zero-extends an i32's subject before it stores it, or stores it whole.
+        auto const steps = pseudo == arm64::Pseudo::TrapIfZeroSubject ? 8U : 6U;
+        CHECK(machine::deferredSectionOf(arm64::expansionRowOf(pseudo).used(), 0).size() == steps);
     }
     constexpr auto Old = std::to_array<OldBytes>({
 #include "testing/OldTrapSiteBytes.inc"
@@ -1047,9 +1069,9 @@ TEST_CASE("Arm64Expansion.farExitsEmitTheOldCode")
     // past it by an adr of its own address less the distance, made in x16. Both as the C++ before the rows
     // emitted them, by size and hash (Arm64Expansion.captureOldCallBytes at 3b5b03e7c, since removed, run on
     // the tree before HostCallBody), their host adapter's bytes as master's ef690f50f made them, merged
-    // since.
-    CHECK(farExitTextOf(1000) == "6588 1934de713be325e0");
-    CHECK(farExitTextOf(280'000) == "1122652 d32bff1c4418b27e");
+    // since, and their null slot's trap site zero-extending its index since #576.
+    CHECK(farExitTextOf(1000) == "6588 e9dfd0fb8ae24e21");
+    CHECK(farExitTextOf(280'000) == "1122652 460e491f7f8a04ff");
 }
 
 TEST_CASE("Arm64Expansion.tailCallsEmitTheOldBytes")

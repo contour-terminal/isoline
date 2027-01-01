@@ -939,7 +939,7 @@ TEST_CASE("ModuleGenerator.canonicalizedModulesKeepTheMemoryOperandRows")
                                  *target,
                                  arena,
                                  cancellation };
-        auto const compiled = compiler.compile(*validated);
+        auto const compiled = compiler.compile(*validated, {});
         if (!compiled)
             UNSCOPED_INFO("entropy " << index << ": " << compiler::describe(compiled.error()));
         REQUIRE(compiled.has_value());

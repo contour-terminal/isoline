@@ -30,6 +30,7 @@
 #include <isoline/compiler/machine/TargetDescription.hpp>
 #include <isoline/compiler/x86_64/SimdTierTable.hpp>
 #include <isoline/execution/testing/CompileOne.hpp>
+#include <isoline/runtime/ContextSlot.hpp>
 #include <isoline/runtime/ExecutionEngine.hpp>
 #include <isoline/runtime/ExecutionMode.hpp>
 #include <isoline/runtime/Limits.hpp>
@@ -50,6 +51,7 @@ constexpr auto MaskedTiers = std::to_array<std::size_t>({ 0, 2 });
 template <std::size_t Tier>
 [[nodiscard]] isoline::api::engines::CodeOutcome maskedCode(
     isoline::validate::ValidatedModule const& module,
+    std::span<isoline::runtime::ContextSlotImport const> contextSlots,
     isoline::api::EngineConfig const& config,
     isoline::api::EngineIdentity const& /*identity*/,
     isoline::compiler::CompileCancellation const& /*cancel*/)
@@ -57,7 +59,8 @@ template <std::size_t Tier>
     auto const compile = isoline::execution::testing::configFor(
         isoline::compiler::machine::Architecture::X64, config.mode, SimdTierTable[Tier].features);
     auto const lowered = isoline::compiler::moduleFeatures(isoline::compiler::machine::Architecture::X64);
-    auto code = isoline::execution::testing::compileModule(module, compile, nullptr, nullptr, {}, lowered);
+    auto code = isoline::execution::testing::compileModule(
+        module, compile, nullptr, nullptr, {}, lowered, contextSlots);
     if (!code)
         return std::unexpected { isoline::api::engines::loadErrorOf(code.error()) };
     return std::shared_ptr<isoline::runtime::ModuleCode const> { std::move(*code) };

@@ -3,7 +3,9 @@
 
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/generators/catch_generators.hpp>
+#include <catch2/generators/catch_generators_range.hpp>
 
+#include <algorithm>
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
@@ -37,12 +39,16 @@
 #include <isoline/component/types/TypeArena.hpp>
 #include <isoline/component/validate/Validator.hpp>
 #include <isoline/component/validate/testing/CoreModuleValidator.hpp>
+#include <isoline/execution/CompiledExecutor.hpp>
+#include <isoline/runtime/ContextSlot.hpp>
+#include <isoline/runtime/testing/ContextSlotSample.hpp>
 
 using isoline::component::ComponentLimit;
 using isoline::component::api::Component;
 using isoline::component::api::ComponentConfig;
 using isoline::component::api::ComponentLoadError;
 using isoline::component::api::CoreFeaturesMismatch;
+using isoline::component::api::CoreModuleContextSlotsMismatch;
 using isoline::component::api::CoreModuleEngineMismatch;
 using isoline::component::api::CoreModuleKey;
 using isoline::component::api::CoreModuleLoadError;
@@ -61,6 +67,7 @@ using isoline::component::binary::testing::taggedModule;
 using isoline::component::validate::ValidationError;
 using isoline::component::validate::ValidationErrorCode;
 using isoline::component::validate::testing::CoreModuleValidator;
+using isoline::runtime::ContextSlotImport;
 
 namespace
 {
@@ -75,12 +82,15 @@ class RecordingLoader final: public ICoreModuleLoader
     explicit RecordingLoader(isoline::api::Engine const& engine) noexcept: _engine { &engine } {}
 
     [[nodiscard]] std::expected<isoline::api::Module, isoline::api::LoadError> load(
-        CoreModuleKey key, std::span<std::byte const> bytes) noexcept override
+        CoreModuleKey key,
+        std::span<std::byte const> bytes,
+        std::span<ContextSlotImport const> contextSlots) noexcept override
     {
         try
         {
             keys.push_back(key);
             modules.emplace_back(bytes.begin(), bytes.end());
+            lists.emplace_back(contextSlots.begin(), contextSlots.end());
         }
         catch (std::bad_alloc const&)
         {
@@ -89,14 +99,19 @@ class RecordingLoader final: public ICoreModuleLoader
         if (key.ordinal == refuseAt)
             return std::unexpected { isoline::api::LoadError { isoline::api::HostMemoryExhausted {} } };
         return (from != nullptr ? from : _engine)
-            ->load(substitute ? std::span<std::byte const> { *substitute } : bytes);
+            ->load(substitute ? std::span<std::byte const> { *substitute } : bytes,
+                   substituteSlots ? std::span<ContextSlotImport const> { *substituteSlots } : contextSlots,
+                   isoline::api::LoadCancellation {});
     }
 
-    std::vector<CoreModuleKey> keys {};         ///< Each call's key, in order.
-    std::vector<Bytes> modules {};              ///< Each call's module bytes, in order.
-    std::optional<uint32_t> refuseAt {};        ///< The ordinal refused, if any.
+    std::vector<CoreModuleKey> keys {};                   ///< Each call's key, in order.
+    std::vector<Bytes> modules {};                        ///< Each call's module bytes, in order.
+    std::vector<std::vector<ContextSlotImport>> lists {}; ///< Each call's context slot imports, in order.
+    std::optional<uint32_t> refuseAt {};                  ///< The ordinal refused, if any.
     isoline::api::Engine const* from = nullptr; ///< Another engine to load with (a stale cache), if set.
     std::optional<Bytes> substitute {}; ///< A module loaded for every ordinal (a mis-keyed cache), if set.
+    /// The context slot imports every module is loaded with instead of its own, if set.
+    std::optional<std::vector<ContextSlotImport>> substituteSlots {};
 
   private:
     isoline::api::Engine const* _engine;
@@ -137,7 +152,9 @@ class ThrowingValidator final: public isoline::component::validate::ICoreModuleV
 /// What a load needs: an engine, a recording loader and a counting validator.
 struct Loading
 {
-    isoline::api::Engine engine { isoline::api::EngineConfig {} };
+    explicit Loading(isoline::api::EngineConfig config = {}): engine { std::move(config) } {}
+
+    isoline::api::Engine engine;
     RecordingLoader loader { engine };
     CoreModuleValidator validator { engine.config().features };
 
@@ -595,4 +612,98 @@ TEST_CASE("Component.declaredCoreTypesKeepToTheEngine")
     auto const error = errorOf<ValidationError>(loadUnder(isoline::FeatureSet::wasm2()));
     CHECK(error.code == ValidationErrorCode::CoreFeatureDisabled);
     CHECK(isoline::component::validate::requiredCoreFeature(error) == isoline::Feature::ExceptionHandling);
+}
+
+TEST_CASE("Component.loaderGetsTheContextSlotImports")
+{
+    // By ordinal, each module its own list: the program's of wit-component's wiring, none for one that uses
+    // no context built-in. Every engine's module records it, and the compiled one's code is made for it.
+    namespace fixtures = isoline::component::runtime::testing;
+    auto text = fixtures::stackPointerComponent();
+    text.insert(text.rfind(')'),
+                R"((core module $other (func (export "f"))) (core instance (instantiate $other)))");
+    auto const bytes = fixtures::componentOfText(text);
+    auto const engine = GENERATE(Catch::Generators::from_range(fixtures::enginesWithCompiled()));
+    CAPTURE(isoline::api::executionEngineName(engine));
+    auto loading = Loading { fixtures::engineConfigOf(engine) };
+    auto const loaded = loading.load(bytes);
+    REQUIRE(loaded.has_value());
+    REQUIRE(loading.loader.lists.size() == 2);
+    CHECK(std::ranges::equal(loading.loader.lists[0], isoline::runtime::testing::ContextSlotModuleList));
+    CHECK(loading.loader.lists[1].empty());
+    auto const modules = loaded->coreModules();
+    CHECK(std::ranges::equal(modules[0].contextSlots(), isoline::runtime::testing::ContextSlotModuleList));
+    CHECK(modules[1].contextSlots().empty());
+    if (engine == isoline::api::ExecutionEngine::Compiled)
+        CHECK(std::ranges::equal(modules[0].code()->contextSlots(),
+                                 isoline::runtime::testing::ContextSlotModuleList));
+}
+
+TEST_CASE("Component.contextSlotAccessesLeaveNoCall")
+{
+    // Wired as wit-component wires a wasm32-wasip3 program, whose stack pointer is context slot 0: the
+    // compiled function that gets it, sets it and gets it again calls nothing. Loaded alone, the same module
+    // calls its import each time.
+    namespace fixtures = isoline::component::runtime::testing;
+    if (!isoline::execution::hostRunsCompiledCode())
+        SKIP("the compiled engine runs no code on this host");
+    constexpr auto Compiled = isoline::api::ExecutionEngine::Compiled;
+    auto loading = Loading { fixtures::engineConfigOf(Compiled) };
+    auto const loaded = loading.load(fixtures::componentOfText(fixtures::stackPointerComponent()));
+    REQUIRE(loaded.has_value());
+    CHECK(fixtures::compiledCallsIn(loaded->coreModules()[0], 0) == 0);
+
+    auto const alone =
+        loading.engine.load(fixtures::coreModule(isoline::runtime::testing::ContextSlotModule));
+    REQUIRE(alone.has_value());
+    CHECK(fixtures::compiledCallsIn(*alone, 0) == 3);
+}
+
+TEST_CASE("Component.theEngineLoaderPassesTheContextSlotImportsOn")
+{
+    // The loader without a cache, which the tool uses too, and the program run with it: 42 on every call, as
+    // each call is a thread of its own whose slots begin at zero.
+    namespace fixtures = isoline::component::runtime::testing;
+    auto const engine = GENERATE(Catch::Generators::from_range(fixtures::enginesWithCompiled()));
+    CAPTURE(isoline::api::executionEngineName(engine));
+    auto harness = fixtures::Harness { fixtures::componentOfText(fixtures::stackPointerComponent()),
+                                       { .engine = engine } };
+    CHECK(std::ranges::equal(harness.component->coreModules()[0].contextSlots(),
+                             isoline::runtime::testing::ContextSlotModuleList));
+    auto const instance = harness.instance();
+    for ([[maybe_unused]] auto const round: std::views::iota(0, 2))
+        CHECK(fixtures::u32Result(fixtures::call(*harness.store, instance, "run")) == 42);
+}
+
+TEST_CASE("Component.refusesAModuleOfAnotherContextSlotList")
+{
+    // A loader that ignores the list would be correct and slow, one that changes it wrong: both are refused,
+    // on every engine alike.
+    namespace fixtures = isoline::component::runtime::testing;
+    auto const bytes = fixtures::componentOfText(fixtures::stackPointerComponent());
+    auto const engine = GENERATE(Catch::Generators::from_range(fixtures::enginesWithCompiled()));
+    CAPTURE(isoline::api::executionEngineName(engine));
+    auto const slots = std::vector(isoline::runtime::testing::ContextSlotModuleList.begin(),
+                                   isoline::runtime::testing::ContextSlotModuleList.end());
+    auto otherSlot = slots;
+    otherSlot[1].access.slot = 1;
+    for (auto const& list: std::vector<std::vector<ContextSlotImport>> { {}, { slots[0] }, otherSlot })
+    {
+        auto loading = Loading { fixtures::engineConfigOf(engine) };
+        loading.loader.substituteSlots = list;
+        CHECK(errorOf<CoreModuleContextSlotsMismatch>(loading.load(bytes)).ordinal == 0);
+    }
+    // And a list where the component gives none, as it never instantiates the module.
+    auto plain = ComponentBuilder {};
+    std::ignore = plain.coreModule(
+        fixtures::coreModule(std::format("(module{})", isoline::runtime::testing::ContextSlotModuleFields)));
+    auto loading = Loading { fixtures::engineConfigOf(engine) };
+    loading.loader.substituteSlots = slots;
+    CHECK(errorOf<CoreModuleContextSlotsMismatch>(loading.load(plain.build())).ordinal == 0);
+    // Another module's bytes with the component's list: an error of the load, never the end of the process.
+    auto miskeyed = Loading { fixtures::engineConfigOf(engine) };
+    miskeyed.loader.substitute = taggedModule("another");
+    auto const error = errorOf<CoreModuleLoadError>(miskeyed.load(bytes));
+    CHECK(error.ordinal == 0);
+    CHECK(std::holds_alternative<isoline::api::ContextSlotImportsRefused>(error.error));
 }

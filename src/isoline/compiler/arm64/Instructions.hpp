@@ -84,7 +84,8 @@ enum class Pseudo : uint8_t
     /// zero: one cbz, which needs no flags (a division's zero divisor).
     TrapIfZero,
     /// TrapIfZero of a 64-bit General Use, the site also storing its second General Use as the trap's subject
-    /// (TrapIfSubject's): one cbz (a table slot's null row, naming its index).
+    /// (TrapIfSubject's) at that Use's OperandWidth (an Immediate): one cbz (a table slot's null row, naming
+    /// its index). The site zero-extends an I32 subject, whose register's high half may hold anything.
     TrapIfZeroSubject,
     /// Terminator: to a trap site of its code (an Immediate).
     Trap,

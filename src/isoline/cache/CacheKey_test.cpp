@@ -29,6 +29,7 @@
 #include <isoline/compiler/machine/TargetDescription.hpp>
 #include <isoline/garbagecollection/CollectorTraits.hpp>
 #include <isoline/interpreter/DispatchKind.hpp>
+#include <isoline/runtime/ContextSlot.hpp>
 #include <isoline/runtime/DebugCode.hpp>
 #include <isoline/runtime/MemoryLayoutTable.hpp>
 
@@ -498,13 +499,67 @@ TEST_CASE("CacheKey.sourceBuildKindAndKeyIdChangeTheKey")
 
 TEST_CASE("CacheKey.isAKnownAnswer")
 {
-    // SHA-256("isoline-cache-key-v1" ‖ 01..08 ‖ 00 ‖ 32 × 00 ‖ 32 × 22 ‖ encodeIdentity(EngineIdentity {})),
-    // computed apart from Isoline (Python's hashlib over the hand-written encoding of
-    // IdentityEncoding.isTheWrittenFormat). It changes only with that format, and with the default identity:
-    // last with field 29, the debug code (#17).
+    // SHA-256("isoline-cache-key-v2" ‖ 01..08 ‖ 00 ‖ 32 × 00 ‖ list ‖ 32 × 22 ‖
+    // encodeIdentity(EngineIdentity {})), where the list is its length and its imports, computed apart from
+    // Isoline (Python's hashlib over the hand-written encoding of IdentityEncoding.isTheWrittenFormat). It
+    // changes only with that format, and with the default identity: last with the context slot imports, v2
+    // (#576).
     auto const key = deriveKey(countingKeyId(),
                                CoreModuleSource { .moduleHash = isoline::cache::Digest {} },
                                BuildIdentity { .value = filledDigest(0x22) },
                                EngineIdentity {});
-    CHECK(toHex(key) == "fdfb6f14f271df911d0a3174b801a18bfae34fa254cc7d983a3622a3628297fb");
+    CHECK(toHex(key) == "350d071c868ca6543717425d7c1d9c264de03a694e1a50d273680a23358005ba");
+
+    // 02 00 00 00, then 01 00 00 00 00 00 00 00 and 02 01 00 00 01 01 01 00.
+    using enum isoline::runtime::ContextSlotDirection;
+    using enum isoline::runtime::ContextSlotWidth;
+    auto const listed = deriveKey(
+        countingKeyId(),
+        CoreModuleSource {
+            .moduleHash = isoline::cache::Digest {},
+            .contextSlots = { { .function = 1, .access = { .direction = Get, .width = Bits32, .slot = 0 } },
+                              { .function = 258,
+                                .access = { .direction = Set, .width = Bits64, .slot = 1 } } } },
+        BuildIdentity { .value = filledDigest(0x22) },
+        EngineIdentity {});
+    CHECK(toHex(listed) == "7ea066c112b3bb0cfe10eadded995bd5abc1b526a806b58c1009cc83a011b2e0");
+}
+
+TEST_CASE("CacheKey.contextSlotsChangeTheKey")
+{
+    // The same bytes compiled for other context slot imports are other code: no two lists share an entry.
+    using enum isoline::runtime::ContextSlotDirection;
+    using enum isoline::runtime::ContextSlotWidth;
+    using isoline::runtime::ContextSlotImport;
+    auto const keyFor = [](std::vector<ContextSlotImport> list) {
+        return deriveKey(
+            countingKeyId(),
+            CoreModuleSource { .moduleHash = filledDigest(0x11), .contextSlots = std::move(list) },
+            BuildIdentity { .value = filledDigest(0x22) },
+            baseIdentity());
+    };
+    auto const entry =
+        ContextSlotImport { .function = 1, .access = { .direction = Get, .width = Bits32, .slot = 0 } };
+    auto const changed = [&](auto const& change) {
+        auto other = entry;
+        change(other);
+        return other;
+    };
+    auto const lists = std::vector<std::vector<ContextSlotImport>> {
+        {},
+        { entry },
+        { changed([](auto& other) { other.function = 2; }) },
+        { changed([](auto& other) { other.function = 257; }) },
+        { changed([](auto& other) { other.function = uint32_t { 1 } << 24U; }) },
+        { changed([](auto& other) { other.access.slot = 1; }) },
+        { changed([](auto& other) { other.access.width = Bits64; }) },
+        { changed([](auto& other) { other.access.direction = Set; }) },
+        { entry, changed([](auto& other) { other.function = 2; }) },
+    };
+    auto keys = std::set<CacheKey> {};
+    for (auto const& list: lists)
+    {
+        CHECK(keys.insert(keyFor(list)).second);
+        CHECK(keyFor(list) == keyFor(list));
+    }
 }

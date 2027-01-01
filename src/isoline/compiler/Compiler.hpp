@@ -22,6 +22,7 @@
 #include <isoline/compiler/machine/TargetTable.hpp>
 #include <isoline/compiler/optimization/PassTable.hpp>
 #include <isoline/compiler/translation/Translator.hpp>
+#include <isoline/runtime/ContextSlot.hpp>
 #include <isoline/runtime/CountingArena.hpp>
 #include <isoline/validate/ValidatedModule.hpp>
 
@@ -927,6 +928,8 @@ struct FunctionInput
     /// The backend rows whose guard-page offer decides a GuardPages compile (machine::offersGuardPages()):
     /// the compiled backends' own table, or one a test makes (a row withholding guard pages).
     std::span<machine::TargetRow const> targetRows = machine::targetRows();
+    /// The imports that are context slot accesses (translation::TranslationInput::contextSlots).
+    std::span<runtime::ContextSlotImport const> contextSlots {};
 };
 
 /// What selectFunction() yields for one function.
@@ -996,18 +999,25 @@ class Compiler
 
     /// Compiles @p module, its code held in the result (a copy of the code buffer, outside the budget).
     /// @param module The module.
+    /// @param contextSlots Its function imports that every instance binds to a context slot access, whose
+    ///                     direct calls become that access; empty for none (Require:
+    ///                     translation::areContextSlotImports()).
     /// @return Its code; or the first compile error.
     [[nodiscard]] std::expected<CompiledCode, CompileError> compile(
-        validate::ValidatedModule const& module) const;
+        validate::ValidatedModule const& module,
+        std::span<runtime::ContextSlotImport const> contextSlots) const;
 
     /// Compiles @p module and seals its code through @p sealer straight from the code buffer, before the
     /// buffer is freed: the compile's peak stays within the budget, and the result holds no code (its
     /// CompiledCode::code is empty, codeBytes its size). @p sealer is told nothing when the compile fails.
     /// @param module The module.
+    /// @param contextSlots Its imports that are context slot accesses, as compile() above takes them.
     /// @param sealer Where the code is sealed.
     /// @return Its metadata; or the first compile error.
-    [[nodiscard]] std::expected<CompiledCode, CompileError> compile(validate::ValidatedModule const& module,
-                                                                    ICodeSealer& sealer) const;
+    [[nodiscard]] std::expected<CompiledCode, CompileError> compile(
+        validate::ValidatedModule const& module,
+        std::span<runtime::ContextSlotImport const> contextSlots,
+        ICodeSealer& sealer) const;
 
     /// How it compiles.
     [[nodiscard]] CompileConfig const& config() const noexcept { return _config; }
@@ -1015,7 +1025,9 @@ class Compiler
   private:
     /// Compiles @p module, sealed through @p sealer when given, else held.
     [[nodiscard]] std::expected<CompiledCode, CompileError> compileWith(
-        validate::ValidatedModule const& module, ICodeSealer* sealer) const;
+        validate::ValidatedModule const& module,
+        std::span<runtime::ContextSlotImport const> contextSlots,
+        ICodeSealer* sealer) const;
 
     CompileConfig _config;
     machine::ITarget const* _target;

@@ -733,9 +733,10 @@ class Store
     /// @return The instance (see Instance for a store that is gone); or EngineMismatch for a module of
     ///         another engine, ForeignImport for an import bound to another store's entity, LinkError
     ///         (UnknownImport for an import with no definition, IncompatibleImportType for one of another
-    ///         kind or type), LimitExceeded, AllocationFailure, HostMemoryExhausted when the host ran
-    ///         out of memory before the instance was begun (runtime::instantiate()'s first step), or a
-    ///         CallError when initializing it trapped, threw, failed in a host function or was
+    ///         kind or type, ContextSlotMismatch for one the module's code makes a context slot access in
+    ///         place of, bound to another function), LimitExceeded, AllocationFailure, HostMemoryExhausted
+    ///         when the host ran out of memory before the instance was begun (runtime::instantiate()'s first
+    ///         step), or a CallError when initializing it trapped, threw, failed in a host function or was
     ///         interrupted. A CallError's refusedGrowth is instantiation's own, its start function's first
     ///         refused grows, never a nested invocation's.
     [[nodiscard]] std::expected<Instance, InstantiateError> instantiate(Module const& module,
@@ -863,8 +864,8 @@ class Store
     /// Sets the context slots guest code of this store reads and writes from now on
     /// (runtime::Store::setContextSlots()).
     /// @param key The caller's key: the component runtime's.
-    /// @param slots The slots of the component thread whose code runs, valid until the next call; null for
-    ///        none.
+    /// @param slots The storage of the slots of the component thread whose code runs, valid until the next
+    ///        call or the store's end; null for none.
     void setContextSlots([[maybe_unused]] ExecutionContextKey key, uint64_t* slots) noexcept
     {
         _runtime.setContextSlots(slots);

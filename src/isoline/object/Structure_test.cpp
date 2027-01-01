@@ -32,6 +32,7 @@
 #include <isoline/object/RegisterFiles.hpp>
 #include <isoline/object/Structure.hpp>
 #include <isoline/object/testing/CompiledSamples.hpp>
+#include <isoline/runtime/testing/ContextSlotSample.hpp>
 
 using isoline::compiler::CompiledCode;
 using isoline::compiler::FrameDescription;
@@ -302,6 +303,9 @@ enum class DefectSample : uint8_t
     Plain,      ///< DefectModule, compiled without exception handling: no exception record.
     Exceptions, ///< ExceptionModule, compiled with it: sites, handlers, clauses, pads, maps and slots.
     Simd,       ///< SimdModule: a pool of vector constants (P5b D11).
+    /// ContextSlotModule, compiled for ContextSlotModuleList: its functions 0 and 1 a get and a set,
+    /// imported, function 2 a `() -> i32` of its own.
+    ContextSlots,
 };
 
 /// One defect: the target its code is compiled for, what is broken in it (or in the target it is loaded for),
@@ -1805,6 +1809,67 @@ constexpr auto Defects = std::to_array<DefectRow>({
       },
       "call-targets",
       PayloadError::CallTargetNotAnEntry },
+    // context-slots
+    { "context slot imports out of order",
+      X64,
+      SystemV,
+      [](CompiledCode& code, TargetDescription&) { std::ranges::reverse(code.contextSlots); },
+      "context-slots",
+      PayloadError::NotAscending,
+      DefectSample::ContextSlots },
+    { "a context slot import listed twice",
+      X64,
+      SystemV,
+      [](CompiledCode& code, TargetDescription&) { code.contextSlots[1] = code.contextSlots[0]; },
+      "context-slots",
+      PayloadError::NotAscending,
+      DefectSample::ContextSlots },
+    { "a context slot access of a function of the module's own",
+      X64,
+      SystemV,
+      [](CompiledCode& code, TargetDescription&) {
+          code.contextSlots[1] = code.contextSlots[0];
+          code.contextSlots[1].function = 2;
+      },
+      "context-slots",
+      PayloadError::ValueMismatch,
+      DefectSample::ContextSlots },
+    { "a context slot access of no function",
+      X64,
+      SystemV,
+      [](CompiledCode& code, TargetDescription&) {
+          code.contextSlots[1].function = std::numeric_limits<uint32_t>::max();
+      },
+      "context-slots",
+      PayloadError::ValueMismatch,
+      DefectSample::ContextSlots },
+    { "a context slot set of an import of a get's type",
+      X64,
+      SystemV,
+      [](CompiledCode& code, TargetDescription&) {
+          code.contextSlots[0].access.direction = isoline::runtime::ContextSlotDirection::Set;
+      },
+      "context-slots",
+      PayloadError::ValueMismatch,
+      DefectSample::ContextSlots },
+    { "a context slot access of another width than its import's",
+      X64,
+      SystemV,
+      [](CompiledCode& code, TargetDescription&) {
+          code.contextSlots[1].access.width = isoline::runtime::ContextSlotWidth::Bits64;
+      },
+      "context-slots",
+      PayloadError::ValueMismatch,
+      DefectSample::ContextSlots },
+    { "a context slot past the last",
+      X64,
+      SystemV,
+      [](CompiledCode& code, TargetDescription&) {
+          code.contextSlots[0].access.slot = isoline::runtime::ContextSlotCount;
+      },
+      "context-slots",
+      PayloadError::ValueMismatch,
+      DefectSample::ContextSlots },
 });
 
 /// @p wat compiled in guard-page mode for (@p architecture, @p abi), and its module.
@@ -1825,7 +1890,11 @@ struct Sample
     auto config = configOf(architecture, abi, isoline::compiler::BoundsMode::GuardPages);
     if (sample == DefectSample::Exceptions)
         config = isoline::object::testing::withExceptionHandling(config);
-    auto code = compiled(*module, config);
+    auto const list = sample == DefectSample::ContextSlots
+                          ? std::span<isoline::runtime::ContextSlotImport const> { isoline::runtime::testing::
+                                                                                       ContextSlotModuleList }
+                          : std::span<isoline::runtime::ContextSlotImport const> {};
+    auto code = compiled(*module, config, list);
     return Sample { .module = std::move(module), .code = std::move(code) };
 }
 
@@ -1837,6 +1906,8 @@ struct Sample
             return isoline::object::testing::ExceptionModule;
         if (row.sample == DefectSample::Simd)
             return isoline::object::testing::SimdModule;
+        if (row.sample == DefectSample::ContextSlots)
+            return isoline::runtime::testing::ContextSlotModule;
         return DefectModule;
     }();
     return sampleFor(wat, row.architecture, row.abi, row.sample);
@@ -2111,6 +2182,31 @@ TEST_CASE("Structure.rules")
     REQUIRE_FALSE(result.has_value());
     CHECK(isoline::object::toString(result.error()) == isoline::object::toString(row.error));
     CHECK(firstRefusingRule(sample.code, *sample.module, target) == row.rule);
+}
+
+TEST_CASE("Structure.refusesContextSlotsOfNoFunctionImport")
+{
+    // Function indices count function imports alone: the module's second import is function 0, and its
+    // function 1, of a get's type too, is its own.
+    auto sample = sampleFor(R"((module
+  (import "env" "memory" (memory 1))
+  (import "env" "get" (func (result i32)))
+  (func (result i32) (call 0))))",
+                            X64,
+                            SystemV);
+    auto const listed = [&](uint32_t function) {
+        sample.code.contextSlots = { isoline::runtime::testing::ContextSlotModuleList[0] };
+        sample.code.contextSlots[0].function = function;
+        return checkStructure(sample.code, *sample.module, sample.code.config.target);
+    };
+    CHECK(listed(0).has_value());
+    for (auto const function: { uint32_t { 1 }, uint32_t { 2 } })
+    {
+        CAPTURE(function);
+        auto const result = listed(function);
+        REQUIRE_FALSE(result.has_value());
+        CHECK(result.error() == PayloadError::ValueMismatch);
+    }
 }
 
 TEST_CASE("Structure.everyRuleIsExercised")

@@ -37,7 +37,7 @@ auto serializeModule(LoadedModule const& module, Precompile const& precompile)
         return std::unexpected { makeError(
             api::PrecompiledRefused { api::PrecompiledRefusal::NotCompiledEngine }) };
     auto const& engine = module.engine->engine;
-    auto precompiled = precompile(engine, module.bytes);
+    auto precompiled = precompile(engine, module.bytes, {});
     if (!precompiled)
         return std::unexpected { makeError(precompiled.error()) };
     auto contents =

@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 #pragma once
 // What `canon context.get` and `canon context.set` do, as every engine sees it: which of a component thread's
-// context slots an access reads or writes, and how wide (docs/interpreter.md, "Calls").
+// context slots an access reads or writes, and how wide (docs/interpreter.md, "Calls"). Standard-library only
+// and in isoline_identity's header set, as the cache, which links no engine, keys code by a list of them.
 
 #include <cstddef>
 #include <cstdint>
@@ -19,12 +20,18 @@ enum class ContextSlotDirection : uint8_t
     Set, ///< `context.set`: (t) -> ().
 };
 
+/// The last ContextSlotDirection enumerator; it must name whichever enumerator is listed last above.
+inline constexpr auto LastContextSlotDirection = ContextSlotDirection::Set;
+
 /// The core type an access carries.
 enum class ContextSlotWidth : uint8_t
 {
     Bits32, ///< i32: a get reads the slot's low half, a set clears its high half.
     Bits64, ///< i64: the whole slot.
 };
+
+/// The last ContextSlotWidth enumerator; it must name whichever enumerator is listed last above.
+inline constexpr auto LastContextSlotWidth = ContextSlotWidth::Bits64;
 
 /// One access of a context slot: what a function made by makeContextSlotFunction() (HostCall.hpp) does.
 struct ContextSlotAccess

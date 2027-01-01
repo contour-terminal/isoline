@@ -173,7 +173,7 @@ constexpr auto Modes = std::to_array({ ExecutionMode::Production, ExecutionMode:
             isoline::runtime::CountingArena { uint64_t { 1 } << 32, *std::pmr::new_delete_resource() };
         auto const cancellation = isoline::compiler::CompileCancellation {};
         auto const compiled =
-            isoline::compiler::Compiler { config, *target, arena, cancellation }.compile(**module);
+            isoline::compiler::Compiler { config, *target, arena, cancellation }.compile(**module, {});
         if (!compiled)
             return std::format("refused {}", std::to_underlying(compiled.error().code));
         auto const digests = isoline::compiler::testing::digestsOf(

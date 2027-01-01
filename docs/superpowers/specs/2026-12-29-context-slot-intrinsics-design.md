@@ -1,6 +1,8 @@
 # Component context slots, read and written inline
 
 Issue [#576](https://github.com/contour-terminal/isoline/issues/576). Status: approved by the owner, 2026-12-29.
+The first two steps of its order of work are built and measured (`docs/performance.md`, 2026-12-30); the third, the
+back-edge poll, is open.
 
 "Owner" marks what the owner decided. "Our call" marks what the author filled in, which the owner may overturn.
 
@@ -38,7 +40,9 @@ ns per call, on a busy machine (three rounds agreed):
   calls into the guest.
 - `thread.index` and every other canonical built-in: they stay host calls.
 - The gap between Isoline's and Wasmtime's *core module* code on `sin` and `malloc` (11.8 against 7.7 ns, 16.7 against
-  about 7.7 ns). This work cannot close it; it gets an issue of its own.
+  about 7.7 ns). This work cannot close it, and it gets no issue (amended 2026-12-30): Wasmtime's figures are at its
+  defaults, which cannot interrupt a guest. With epoch interruption and explicit bounds checks in Wasmtime as well,
+  `sin` takes 11.9 ns on Isoline against 11.7, and `malloc` + `free` 16.7 against 24.7.
 - Speeding up the interpreters beyond what the new semantics give them.
 
 ## What would make it a failure
@@ -108,28 +112,35 @@ The other choice, a check at every access, costs a load, a compare and a branch 
 
 ### 4. Where the slots live
 
-Each component thread keeps its two 64-bit slots (`Thread::_storage`), as today. `ExecutionState` gets one field at its
-end, `contextSlots`: the address of the innermost current thread's slots themselves. So an access is two memory
-instructions, and that is binding:
+Each component thread keeps its two 64-bit slots (`Thread::_storage`), as today. `ExecutionState` gets the innermost
+current thread's two slots themselves at its end, `std::array<uint64_t, 2> contextSlots`. So an access is one memory
+instruction, and that is binding:
 
 ```
-get:  p = [state + contextSlots];  value = [p + 8 * slot]     ; i32: the low 32 bits
-set:  p = [state + contextSlots];  [p + 8 * slot] = value     ; i32: zero-extended to 64 bits
+get:  value = [state + contextSlots + 8 * slot]     ; i32: the low 32 bits
+set:  [state + contextSlots + 8 * slot] = value     ; i32: zero-extended to 64 bits
 ```
 
-`Scheduler` cannot reach `ExecutionState`, which is private to the compiled executor. So the core store holds the
-current address, which the host-call path reads in every engine, and hands each change to its executor through
-`ICodeExecutor`; the compiled executor writes the field, the interpreters do nothing. An executor bound later takes the
-store's current address.
+Every store writes the whole 64-bit slot, so that a load after it can be forwarded. The prototype chose this layout over
+an address in the state: getset takes 0.58 against 2.25 ns, `sin` 12.1 against 12.9, `malloc` + `free` 17.6 against 20.0.
 
-The pointer changes wherever `Scheduler::innermostThread()` changes, which is in two places: the resume loop, around
-`_switcher->resume()`, and `exchangeInnermost()`, which `TaskInProgress` calls as it begins and ends. Both go through
-one function, so that a third place cannot forget it. Traps and unwinds leave through these same scopes. With no
-thread, the pointer leads to nothing a guest can reach: an instance that uses these built-ins runs only under a thread
-(`ThreadUse::Reads`), and debug builds assert it.
+While a thread is the innermost one on the compiled engine, the state holds its slots and `Thread::_storage` is stale. A
+change of the innermost thread copies 16 bytes out to the old thread's storage and 16 in from the new one's. The old
+storage must therefore still be alive at that moment. The interpreters work on the thread's storage directly.
 
-Generated code loads the pointer anew for every access and never keeps it across a call, since a callee may switch
-threads. Within a stretch without calls the compiler may reuse it.
+`Scheduler` cannot reach `ExecutionState`, which is private to the compiled executor. So the core store is told of each
+change (`Store::setContextSlots()`) and copies the slots through the lease that its executor holds on it
+(`runtime::ContextSlotLease`, amended 2026-12-30: first planned as a call of `ICodeExecutor`). The host-call path must
+read and write the live copy in every engine, never a stale one. An executor bound later takes over the current slots,
+and one that is unbound or destroyed before its store first writes them back.
+
+The innermost thread changes in two places: the resume loop, around `_switcher->resume()`, and `exchangeInnermost()`,
+which `TaskInProgress` calls as it begins and ends. Both go through one function, so that a third place cannot forget
+it. Traps and unwinds leave through these same scopes. With no thread, no guest can reach the slots: an instance that
+uses these built-ins runs only under a thread (`ThreadUse::Reads`), and debug builds assert it.
+
+A callee may switch threads, so generated code never keeps a slot's value across a call. Within a stretch without calls
+the compiler may reuse it.
 
 ### 5. Steps and limits
 
@@ -159,7 +170,9 @@ left to the builder.
 - **Cache:** the same module bytes alone and in two components that wire them differently get an entry each, through the
   C API too; an object with another list is compiled again; a loader that returns a module with another list, or none,
   is refused.
-- **Unchanged:** the cross-host goldens of core modules.
+- **Unchanged:** the cross-host goldens of core modules, with one deliberate exception (2026-12-30): on arm64 the
+  out-of-line trap site of an indirect call through a null element zero-extends its i32 index, so that the trap names
+  the right one. The defect was there before; a context slot's 64-bit load made it reachable.
 
 ## Measuring
 
@@ -175,16 +188,22 @@ How the result is judged (our call):
 - Against the core module, `sin` and `malloc` + `free`: within 10 %. The estimate for `sin` (12 to 13 ns against 11.8)
   is close to that limit, so it is tested early: the compiler's pull request starts with a throwaway prototype of
   `context.get i32 0` and `context.set i32 0` on one architecture, timed against both.
-- If the prototype misses either, the two slots themselves move into `ExecutionState` and are swapped at a switch, which
-  saves one load per access, before anything else is built on it.
-- If that misses too, the numbers go to the owner, who decides whether they are good enough.
+- **Result of the prototype** (arm64, 2026-12-30): `sin` (0.966 of the core module) and `malloc` + `free` (0.993) hold.
+  Bare get and getset miss: 0.51 and 0.58 ns against Wasmtime's 0.34, 8 and 9 instructions against 7 and 8. The access
+  is one instruction in both engines; the excess is Isoline's loop back-edge poll, 4 instructions against 3.
+- **The owner asked for the best performance possible** (2026-12-30). So the bars against Wasmtime stay, and the
+  back-edge poll is worked on as well, in a pull request of its own, since it changes the code of every loop. The inline
+  access reports the two bars until then and does not enforce them.
 
 ## Order of work
 
 1. The benchmark, the new charging rule and its tests (every engine; compiled code still calls).
 2. The analysis, the compiler and the instantiation check, on both architectures.
 
-Each is one pull request; the second closes #576. Afterwards: file the core-module gap, and profile the game server
+3. The back-edge poll: a short design of its own, then the change, on both architectures. Steps, interruption and
+   traps stay as they are.
+
+Each is one pull request. The second is "Part of #576" and the third closes it. Afterwards: profile the game server
 when it is here.
 
 ## Left to the builder

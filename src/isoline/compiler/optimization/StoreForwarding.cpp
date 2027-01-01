@@ -63,9 +63,12 @@ namespace
 
     /// The operations whose effect's row does not say what they do to the known bytes, besides the Poll ones
     /// that run no code (intermediate::MemoryMotionTable's, which write only the execution state): a global's
-    /// store, which writes its cell, never linear memory.
+    /// store, which writes its cell, and a context slot's set, which writes the execution state, never linear
+    /// memory.
     inline constexpr auto KnownBytesExceptions = std::to_array<std::pair<Operation, KnownBytes>>({
         { Operation::StoreGlobal, KnownBytes::Kept },
+        { Operation::ContextSlotSet32, KnownBytes::Kept },
+        { Operation::ContextSlotSet64, KnownBytes::Kept },
     });
 
     static_assert(intermediate::isInOperationOrder(KnownBytesExceptions,

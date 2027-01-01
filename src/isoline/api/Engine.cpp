@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 #include <isoline/api/Engine.hpp>
 
+#include <algorithm>
 #include <array>
 #include <cstddef>
 #include <cstdint>
@@ -9,12 +10,14 @@
 #include <memory_resource>
 #include <new>
 #include <optional>
+#include <ranges>
 #include <span>
 #include <stdexcept>
 #include <string_view>
 #include <type_traits>
 #include <utility>
 #include <variant>
+#include <vector>
 
 #include <isoline/HostTarget.hpp>
 #include <isoline/api/ExecutionEngines.hpp>
@@ -28,6 +31,7 @@
 #include <isoline/compiler/CompileError.hpp>
 #include <isoline/compiler/Compiler.hpp>
 #include <isoline/compiler/machine/TargetTable.hpp>
+#include <isoline/compiler/translation/Translator.hpp>
 #include <isoline/execution/AlternateSignalStack.hpp>
 #include <isoline/execution/CodeMemory.hpp>
 #include <isoline/execution/CpuFeatureProbe.hpp>
@@ -38,6 +42,7 @@
 #include <isoline/platform/AlternateStack.hpp>
 #include <isoline/platform/ShadowStackStatus.hpp>
 #include <isoline/platform/VirtualMemory.hpp>
+#include <isoline/runtime/ContextSlot.hpp>
 #include <isoline/runtime/LinearMemory.hpp>
 #include <isoline/runtime/MemoryLayout.hpp>
 #include <isoline/runtime/ModuleCode.hpp>
@@ -266,6 +271,12 @@ std::expected<Module, LoadError> Engine::load(std::span<std::byte const> bytes) 
     return load(bytes, cancellation);
 }
 
+std::expected<Module, LoadError> Engine::load(std::span<std::byte const> bytes,
+                                              LoadCancellation const& cancellation) const noexcept
+{
+    return load(bytes, std::span<runtime::ContextSlotImport const> {}, cancellation);
+}
+
 namespace
 {
     /// A refusal of precompiled code for @p reason.
@@ -293,6 +304,16 @@ namespace
             // A container asked for more than its max_size(): a memory refusal, as std::bad_alloc is.
             return std::unexpected { LoadError { HostMemoryExhausted {} } };
         }
+    }
+
+    /// Nothing while @p contextSlots are context slot imports of @p module; ContextSlotImportsRefused
+    /// otherwise.
+    [[nodiscard]] std::expected<void, LoadError> checkContextSlots(
+        validate::ValidatedModule const& module, std::span<runtime::ContextSlotImport const> contextSlots)
+    {
+        if (compiler::translation::areContextSlotImports(module.module(), contextSlots))
+            return {};
+        return std::unexpected { LoadError { ContextSlotImportsRefused {} } };
     }
 
     /// Nothing while a module of @p bytes is within @p limits' maxModuleBytes; ModuleTooLarge otherwise.
@@ -325,16 +346,24 @@ std::expected<std::shared_ptr<validate::ValidatedModule const>, LoadError> Engin
 }
 
 std::expected<Module, LoadError> Engine::load(std::span<std::byte const> bytes,
+                                              std::span<runtime::ContextSlotImport const> contextSlots,
                                               LoadCancellation const& cancellation) const noexcept
 {
     return atTheBoundary([&] {
-        return validated(bytes).and_then([&](std::shared_ptr<validate::ValidatedModule const> module) {
-            return engines::rowOf(_config.engine)
-                ->code(*module, _config, _identity, cancellation)
-                .transform([&](std::shared_ptr<runtime::ModuleCode const> code) {
-                    return Module { Module::Key {}, std::move(module), _identity, std::move(code) };
-                });
-        });
+        return validated(bytes).and_then(
+            [&](std::shared_ptr<validate::ValidatedModule const> module) -> std::expected<Module, LoadError> {
+                if (auto const fits = checkContextSlots(*module, contextSlots); !fits)
+                    return std::unexpected { fits.error() };
+                return engines::rowOf(_config.engine)
+                    ->code(*module, contextSlots, _config, _identity, cancellation)
+                    .transform([&](std::shared_ptr<runtime::ModuleCode const> code) {
+                        return Module { Module::Key {},
+                                        std::move(module),
+                                        _identity,
+                                        std::move(code),
+                                        { contextSlots.begin(), contextSlots.end() } };
+                    });
+            });
     });
 }
 
@@ -359,43 +388,60 @@ std::expected<std::vector<std::byte>, LoadError> Engine::precompile(
 std::expected<PrecompiledModule, LoadError> Engine::precompileWithProof(
     std::span<std::byte const> moduleBytes) const noexcept
 {
+    return precompileWithProof(moduleBytes, {});
+}
+
+std::expected<PrecompiledModule, LoadError> Engine::precompileWithProof(
+    std::span<std::byte const> moduleBytes,
+    std::span<runtime::ContextSlotImport const> contextSlots) const noexcept
+{
     if (_config.engine != ExecutionEngine::Compiled)
         return refusedFor(PrecompiledRefusal::NotCompiledEngine);
     return atTheBoundary([&] {
-        return validated(moduleBytes).and_then([&](std::shared_ptr<validate::ValidatedModule const> module) {
-            return engines::precompiledCodeOf(*module, _config, _identity)
-                .transform([&](compiler::CompiledCode const& code) {
-                    auto const moduleHash = cache::hashModule(moduleBytes);
-                    return PrecompiledModule {
-                        .payload = object::encodePayload(code, moduleHash),
-                        .proof = ValidationProof { ValidationProof::Key {},
-                                                   std::move(module),
-                                                   moduleHash,
-                                                   _identity,
-                                                   _config.load },
-                    };
-                });
-        });
+        return validated(moduleBytes)
+            .and_then([&](std::shared_ptr<validate::ValidatedModule const> module)
+                          -> std::expected<PrecompiledModule, LoadError> {
+                if (auto const fits = checkContextSlots(*module, contextSlots); !fits)
+                    return std::unexpected { fits.error() };
+                return engines::precompiledCodeOf(*module, contextSlots, _config, _identity)
+                    .transform([&](compiler::CompiledCode const& code) {
+                        auto const moduleHash = cache::hashModule(moduleBytes);
+                        return PrecompiledModule {
+                            .payload = object::encodePayload(code, moduleHash),
+                            .proof = ValidationProof { ValidationProof::Key {},
+                                                       std::move(module),
+                                                       moduleHash,
+                                                       _identity,
+                                                       _config.load },
+                        };
+                    });
+            });
     });
 }
 
-std::expected<Module, LoadError> Engine::loadPrecompiled(cache::VerifiedObject const& object,
-                                                         CallerModuleBytes caller) const noexcept
+std::expected<Module, LoadError> Engine::loadPrecompiled(
+    cache::VerifiedObject const& object,
+    CallerModuleBytes caller,
+    std::span<runtime::ContextSlotImport const> contextSlots) const noexcept
 {
-    return loadObject(object.view(), nullptr, caller);
+    return loadObject(object.view(), nullptr, caller, contextSlots);
 }
 
-std::expected<Module, LoadError> Engine::loadPrecompiled(cache::VerifiedObject const& object,
-                                                         ValidationProof const& proof,
-                                                         CallerModuleBytes caller) const noexcept
+std::expected<Module, LoadError> Engine::loadPrecompiled(
+    cache::VerifiedObject const& object,
+    ValidationProof const& proof,
+    CallerModuleBytes caller,
+    std::span<runtime::ContextSlotImport const> contextSlots) const noexcept
 {
-    return loadObject(object.view(), &proof, caller);
+    return loadObject(object.view(), &proof, caller, contextSlots);
 }
 
-std::expected<Module, LoadError> Engine::loadPrecompiled(cache::TrustedChannelObject const& object,
-                                                         CallerModuleBytes caller) const noexcept
+std::expected<Module, LoadError> Engine::loadPrecompiled(
+    cache::TrustedChannelObject const& object,
+    CallerModuleBytes caller,
+    std::span<runtime::ContextSlotImport const> contextSlots) const noexcept
 {
-    return loadObject(object.view(), nullptr, caller);
+    return loadObject(object.view(), nullptr, caller, contextSlots);
 }
 
 std::expected<std::shared_ptr<validate::ValidatedModule const>, LoadError> Engine::provenModule(
@@ -409,9 +455,11 @@ std::expected<std::shared_ptr<validate::ValidatedModule const>, LoadError> Engin
     return proof._module;
 }
 
-std::expected<Module, LoadError> Engine::loadObject(cache::ObjectView const& object,
-                                                    ValidationProof const* proof,
-                                                    CallerModuleBytes caller) const noexcept
+std::expected<Module, LoadError> Engine::loadObject(
+    cache::ObjectView const& object,
+    ValidationProof const* proof,
+    CallerModuleBytes caller,
+    std::span<runtime::ContextSlotImport const> contextSlots) const noexcept
 {
     // Rule 5 (D10), cheapest first, and nothing sealed until every check has passed.
     if (_config.engine != ExecutionEngine::Compiled)
@@ -440,6 +488,9 @@ std::expected<Module, LoadError> Engine::loadObject(cache::ObjectView const& obj
         auto const moduleHash = core != nullptr ? core->moduleHash : cache::hashModule(moduleBytes);
         if (decoded->moduleHash != moduleHash)
             return refusedFor(PrecompiledRefusal::ModuleBytesMismatch);
+        // Code compiled for one list of context slot imports never runs where another was asked for.
+        if (!std::ranges::equal(decoded->code.contextSlots, contextSlots))
+            return refusedFor(PrecompiledRefusal::ContextSlotsMismatch);
         // The module's validity: what the proof vouches for, when it is of this module and of an engine that
         // validates as this one does (its identity names the features, its limits the decode limits);
         // otherwise, and for every object without a proof, decoded and validated here.
@@ -467,7 +518,11 @@ std::expected<Module, LoadError> Engine::loadObject(cache::ObjectView const& obj
                 });
             })
             .transform([&](std::shared_ptr<runtime::ModuleCode const> code) {
-                return Module { Module::Key {}, std::move(*module), _identity, std::move(code) };
+                return Module { Module::Key {},
+                                std::move(*module),
+                                _identity,
+                                std::move(code),
+                                { contextSlots.begin(), contextSlots.end() } };
             });
     });
 }

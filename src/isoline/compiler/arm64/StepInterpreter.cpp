@@ -527,19 +527,22 @@ namespace
         }
 
         /// The memory operand of the Memory step operand @p operand: a pinned register's field (contextAt(),
-        /// stateAt()); [base, index] (indexedAt(), indexedAtWord()); or [base, #displacement], a constant
-        /// (memoryAtOffset()), an immediate of the instruction (memoryAt()) or a selector's value of it
-        /// (memoryAtSelected()). A fault site (faultSite()) names the memory the instruction's immediate 0
-        /// does and the block's countdown (Writer::trapCountdownName()), as a guard-page access's.
+        /// stateAt(), contextSlotAt()); [base, index] (indexedAt(), indexedAtWord()); or [base,
+        /// #displacement], a constant (memoryAtOffset()), an immediate of the instruction (memoryAt()) or a
+        /// selector's value of it (memoryAtSelected()). A fault site (faultSite()) names the memory the
+        /// instruction's immediate 0 does and the block's countdown (Writer::trapCountdownName()), as a
+        /// guard-page access's.
         [[nodiscard]] MachineOperand memoryOf(StepOperand const& operand)
         {
             if ((operand.value & (PinnedContextMemory | PinnedStateMemory)) != 0)
             {
                 auto const pinned = (operand.value & PinnedStateMemory) != 0 ? ExecutionStateRegister
                                                                              : InstanceContextRegister;
+                auto const displacement = (operand.value & DisplacementFromImmediate) != 0
+                                              ? displacementOf(operand)
+                                              : int64_t { operand.value & PinnedDisplacementMask };
                 return machine::MemoryOperand { .base = machine::RegisterName::of(physical(pinned)),
-                                                .displacement = static_cast<int64_t>(
-                                                    operand.value & PinnedDisplacementMask) };
+                                                .displacement = displacement };
             }
             if (static_cast<Slot>(operand.b) == Slot::IterationLocation)
             {

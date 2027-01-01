@@ -80,6 +80,20 @@ struct ErrorRow<component::api::CoreModuleShapeMismatch>
     }
 };
 
+/// A core module loaded with other context slot imports than the component's wiring gives it (a cache keyed
+/// wrongly, or a loader that drops the list).
+template <>
+struct ErrorRow<component::api::CoreModuleContextSlotsMismatch>
+{
+    static auto report(component::api::CoreModuleContextSlotsMismatch const& error) -> ErrorReport
+    {
+        return { .code = ISOLINE_ERROR_CORE_MODULE_LOAD,
+                 .message = std::format("core module {}: loaded with other context slot imports than the "
+                                        "component binds",
+                                        error.ordinal) };
+    }
+};
+
 /// A validator of other core features than the engine's: the C layer validates with the engine's own, so it
 /// is reported as the engine mismatch it would be.
 template <>

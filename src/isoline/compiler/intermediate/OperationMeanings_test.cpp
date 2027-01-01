@@ -1625,3 +1625,46 @@ TEST_CASE("OperationMeanings.writesBeforeATrapAreTheTrapExits")
     }
     CHECK(rows == std::vector { Operation::EnterFrame });
 }
+
+TEST_CASE("OperationMeanings.contextSlotAccessesReadAndWriteTheirSlot")
+{
+    // context_slot_get [slot] reads the thread's slot from the execution state, its low half for an i32;
+    // context_slot_set writes the whole slot, an i32's high half zero whatever its register's holds (#576).
+    // None traps.
+    using isoline::compiler::ExecutionStateField;
+    using isoline::compiler::layoutOf;
+    constexpr auto State = uint64_t { 4'096 };
+    constexpr auto Held = uint64_t { 0x0123'4567'89AB'CDEF };
+    auto variables = Variables {};
+    variables[operationVariableOf(OperationContext::ExecutionState)] = word(State);
+    variables[operationVariableOf(0)] = word(Held);
+    for (auto const slot: { uint64_t { 0 }, uint64_t { 1 } })
+    {
+        CAPTURE(slot);
+        auto const at = State + layoutOf(ExecutionStateField::ContextSlots).offset + (8 * slot);
+        variables[operationVariableOf(ImmediateField::ContextSlot)] = word(slot);
+        auto memory = Memory {};
+        memory.write(at, Held);
+        for (auto const& [operation, value]: { std::pair { Operation::ContextSlotGet32, Held & 0xFFFF'FFFFU },
+                                               std::pair { Operation::ContextSlotGet64, Held } })
+        {
+            auto const row = meaningOf(operation);
+            REQUIRE(row.has_value());
+            REQUIRE(row->result.has_value());
+            CHECK_FALSE(row->trapsWhen.has_value());
+            CHECK(row->effects.empty());
+            CHECK(evaluate(row->nodes, *row->result, variables, memory.bytes()).low == value);
+        }
+        for (auto const& [operation, value]: { std::pair { Operation::ContextSlotSet32, Held & 0xFFFF'FFFFU },
+                                               std::pair { Operation::ContextSlotSet64, Held } })
+        {
+            auto const row = meaningOf(operation);
+            REQUIRE(row.has_value());
+            CHECK_FALSE(row->result.has_value());
+            CHECK_FALSE(row->trapsWhen.has_value());
+            REQUIRE(row->effects.size() == 1);
+            CHECK(row->effects[0].bytes == 8);
+            CHECK(writtenBy(*row, row->effects[0], variables, memory) == std::pair { at, value });
+        }
+    }
+}

@@ -298,7 +298,7 @@ class MeasuringArena final: public isoline::runtime::ICountingArena
 {
     auto const target = isoline::compiler::machine::createTarget(config.target);
     REQUIRE(target.has_value());
-    return Compiler { config, **target, arena, cancellation }.compile(module);
+    return Compiler { config, **target, arena, cancellation }.compile(module, {});
 }
 
 /// @p count copies of @p piece.
@@ -1351,7 +1351,8 @@ constexpr auto StepRowProbes = std::to_array<StepRowProbe>({
             config.target, std::vector(SelectionTable.begin(), SelectionTable.end()));
         REQUIRE(target.has_value());
         auto arena = MeasuringArena { LargeBudget };
-        auto const compiled = Compiler { config, **target, arena, CompileCancellation {} }.compile(*module);
+        auto const compiled =
+            Compiler { config, **target, arena, CompileCancellation {} }.compile(*module, {});
         REQUIRE(compiled.has_value());
         for (auto const& selection: SelectionTable)
             hits[static_cast<std::size_t>(selection.row)] += (*target)->statistics().hitsOf(selection.row);

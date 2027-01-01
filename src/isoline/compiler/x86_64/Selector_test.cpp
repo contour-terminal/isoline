@@ -830,6 +830,12 @@ std::vector<Example> examples()
         result.push_back(Example { .name = std::string { name },
                                    .module = withMemory(body, isoline::binary::Sharing::Unshared),
                                    .options = threads });
+    // Every context slot access (#576).
+    auto slots = isoline::compiler::translation::testing::contextSlotSample();
+    result.push_back(
+        Example { .name = "context slots",
+                  .module = std::move(slots.module),
+                  .options = SelectionOptions { .translation = { .contextSlots = std::move(slots.list) } } });
     std::ranges::move(vectorExamples(), std::back_inserter(result));
     return result;
 }

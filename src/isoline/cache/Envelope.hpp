@@ -28,28 +28,29 @@ namespace isoline::cache
 /// section), 6 since P5b-c (its ConstantPool section and the pool's loader check; P5b Decision D19), 7 since
 /// arm64's Dispatched tail entries (the TailCodeOffsets section and its loader check), 8 since the typed
 /// entries (the TypedEntryOffsets section and its loader check), 9 since the typed leaf host adapters (the
-/// HostAdapterOffsets section and its loader check).
-inline constexpr auto ObjectFormatVersion = std::uint32_t { 9 };
+/// HostAdapterOffsets section and its loader check), 10 since the context slot imports (the envelope's list,
+/// and the ContextSlots section and its loader check).
+inline constexpr auto ObjectFormatVersion = std::uint32_t { 10 };
 
 /// The fixed fields of an object's envelope (D7), in the order they lie in it. The enumerators are the rows
 /// of EnvelopeFields, in the same order; adding a field is adding an enumerator here and a row there (and
 /// bumping ObjectFormatVersion).
 enum class EnvelopeField : std::uint8_t
 {
-    Magic,          ///< `\0ISOLINE`.
-    Version,        ///< ObjectFormatVersion.
-    Reserved0,      ///< Zero.
-    KeyId,          ///< The id of the key the object is sealed with.
-    CacheKey,       ///< The key of the cache entry it is.
-    SourceKind,     ///< 0 a core module, 1 a component's embedded core module.
-    Reserved1,      ///< Zero.
-    Ordinal,        ///< The embedded module's ordinal; 0 for a core module.
-    SourceHash,     ///< The module's hash, or the component's.
-    BuildIdentity,  ///< The build that compiled the payload.
-    IdentityLength, ///< I: the length of the encoded engine identity.
-    Reserved2,      ///< Zero.
-    ModuleLength,   ///< M: the length of the module bytes.
-    PayloadLength,  ///< P: the length of the payload.
+    Magic,              ///< `\0ISOLINE`.
+    Version,            ///< ObjectFormatVersion.
+    Reserved0,          ///< Zero.
+    KeyId,              ///< The id of the key the object is sealed with.
+    CacheKey,           ///< The key of the cache entry it is.
+    SourceKind,         ///< 0 a core module, 1 a component's embedded core module.
+    Reserved1,          ///< Zero.
+    Ordinal,            ///< The embedded module's ordinal; 0 for a core module.
+    SourceHash,         ///< The module's hash, or the component's.
+    BuildIdentity,      ///< The build that compiled the payload.
+    IdentityLength,     ///< I: the length of the encoded engine identity.
+    ContextSlotsLength, ///< S: the length of the encoded context slot imports; 0 for an embedded core module.
+    ModuleLength,       ///< M: the length of the module bytes.
+    PayloadLength,      ///< P: the length of the payload.
 };
 
 /// The last EnvelopeField.
@@ -85,7 +86,7 @@ inline constexpr auto EnvelopeFields = std::to_array<EnvelopeFieldRow>({
     { EnvelopeField::SourceHash, "source hash", 64, 32, EnvelopeFieldUse::Value },
     { EnvelopeField::BuildIdentity, "build identity", 96, 32, EnvelopeFieldUse::Value },
     { EnvelopeField::IdentityLength, "identity length I", 128, 4, EnvelopeFieldUse::Value },
-    { EnvelopeField::Reserved2, "reserved", 132, 4, EnvelopeFieldUse::Reserved },
+    { EnvelopeField::ContextSlotsLength, "context slot imports length S", 132, 4, EnvelopeFieldUse::Value },
     { EnvelopeField::ModuleLength, "module length M", 136, 8, EnvelopeFieldUse::Value },
     { EnvelopeField::PayloadLength, "payload length P", 144, 8, EnvelopeFieldUse::Value },
 });
@@ -230,7 +231,7 @@ class VerifiedObject
     /// @param bytes The object's bytes.
     /// @param view Its fields, pointing into @p bytes' buffer.
     VerifiedObject(std::vector<std::byte> bytes, ObjectView view) noexcept:
-        _bytes { std::move(bytes) }, _view { view }
+        _bytes { std::move(bytes) }, _view { std::move(view) }
     {
     }
 
@@ -280,7 +281,7 @@ class TrustedChannelObject
     /// @param bytes The object's bytes.
     /// @param view Its fields, pointing into @p bytes' buffer.
     TrustedChannelObject(std::vector<std::byte> bytes, ObjectView view) noexcept:
-        _bytes { std::move(bytes) }, _view { view }
+        _bytes { std::move(bytes) }, _view { std::move(view) }
     {
     }
 
@@ -294,7 +295,8 @@ class TrustedChannelObject
 /// Seals @p contents under @p key: derives the cache key from the key's id, the source, this build and the
 /// identity (D4), writes the envelope (D7) and MACs it. The module bytes must be those of the source: for
 /// a core module non-empty and hashing to its module hash, for an embedded one empty; anything else is a
-/// contract violation, and so is an object that the default ObjectLimits, what every shipped reader uses,
+/// contract violation, and so are a core module's context slot imports that do not ascend strictly by
+/// function or name no slot, and an object that the default ObjectLimits, what every shipped reader uses,
 /// would refuse.
 /// @param key The key holder's key.
 /// @param contents What to seal.
@@ -316,12 +318,13 @@ class TrustedChannelObject
 [[nodiscard]] bool fitsWithin(VerifiedObject const& object, ObjectLimits const& limits) noexcept;
 
 /// Whether sealObject() accepts @p contents under @p limits, which refuses an object that @p limits would
-/// not read back: the size check to make, and to answer with a value, before sealing what a user's input
-/// decided the size of (a payload compiled from a module).
+/// not read back: the check to make, and to answer with a value, before sealing what a user's input decided
+/// (a payload compiled from a module). That the module bytes are the source's is left to the caller.
 /// @param contents What would be sealed.
 /// @param limits What the object's verifier reads it with.
-/// @return Whether the identity is canonical (isCanonicalIdentity()) and the sealed object's size and
-///         lengths are within @p limits.
+/// @return Whether the identity is canonical (isCanonicalIdentity()), the source's context slot imports are
+///         a list a reader accepts (ascending strictly by function, each of a slot), and the sealed object's
+///         size and lengths are within @p limits.
 [[nodiscard]] bool fitsWithin(ObjectContents const& contents, ObjectLimits const& limits);
 
 /// Whether @p bytes, an object whose MAC did not verify, is torn rather than tampered with: its header's

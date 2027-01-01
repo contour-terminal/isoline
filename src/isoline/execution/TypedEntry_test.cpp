@@ -330,3 +330,52 @@ TEST_CASE("TypedEntry.trapsAndReturnsUnderEitherShadowStackSave")
         });
     }
 }
+
+TEST_CASE("TypedEntry.aTrapNamesItsIndexAlone")
+{
+    // An i32 argument's register may hold garbage above its bits (Crossing<uint32_t>::toHost()): a
+    // call_indirect through a null element, or past the table's end, names the i32, not the register (#576).
+    // An i64 table's index is named whole.
+    if (!hostRunsCompiledCode())
+        SKIP("the compiled engine runs no code on this host");
+    auto const instance = CompiledInstance::create(moduleOf(R"((module
+  (type $n (func (result i32)))
+  (table $t 4 funcref) (table $u i64 4 funcref)
+  (func (export "call") (param i32) (result i32) (call_indirect $t (type $n) (local.get 0)))
+  (func (export "tail") (param i32) (result i32) (return_call_indirect $t (type $n) (local.get 0)))
+  (func (export "call64") (param i64) (result i32) (call_indirect $u (type $n) (local.get 0)))
+  (func (export "tail64") (param i64) (result i32) (return_call_indirect $u (type $n) (local.get 0)))))"),
+                                                   typedEntryConfig());
+    REQUIRE(instance.has_value());
+    using isoline::runtime::TrapCode;
+    using Entry = uint64_t (*)(TypedEntryRecord const*, uint64_t);
+    struct Row
+    {
+        uint32_t codeIndex;
+        uint64_t argument; ///< The register the entry is given.
+        TrapCode code;
+        uint64_t subject;
+    };
+    for (auto const& row: std::to_array<Row>({
+             { 0, 0xDEAD'BEEF'0000'0002, TrapCode::UninitializedElement, 2 },
+             { 1, 0xDEAD'BEEF'0000'0002, TrapCode::UninitializedElement, 2 },
+             { 0, 0xDEAD'BEEF'0000'0007, TrapCode::UndefinedElement, 7 },
+             { 1, 0xDEAD'BEEF'0000'0007, TrapCode::UndefinedElement, 7 },
+             { 2, 2, TrapCode::UninitializedElement, 2 },
+             { 3, 2, TrapCode::UninitializedElement, 2 },
+             { 2, 0xDEAD'BEEF'0000'0002, TrapCode::UndefinedElement, 0xDEAD'BEEF'0000'0002 },
+             { 3, 0xDEAD'BEEF'0000'0002, TrapCode::UndefinedElement, 0xDEAD'BEEF'0000'0002 },
+         }))
+    {
+        CAPTURE(row.codeIndex, row.argument);
+        auto const entry = reinterpret_cast<Entry>(
+            reinterpret_cast<std::uintptr_t>(typedEntryOf(**instance, row.codeIndex)));
+        REQUIRE(entry != nullptr);
+        withTypedEntryRecord(**instance, row.codeIndex, {}, [&](TypedEntryRecord const& record, auto& state) {
+            static_cast<void>(entry(&record, row.argument));
+            CHECK(state.pending.kind == PendingKind::Trap);
+            CHECK(state.pending.code == row.code);
+            CHECK(state.pending.subjectBits == row.subject);
+        });
+    }
+}

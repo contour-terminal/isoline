@@ -51,6 +51,7 @@ there. This page does not describe the names; their pages do. It is generated fr
 | `isoline::api::CompileLimits` | [`isoline::compiler::CompileLimits`](https://contour-terminal.github.io/isoline/api/structisoline_1_1compiler_1_1CompileLimits.html) |
 | `isoline::api::CompileRefused` | [its own](https://contour-terminal.github.io/isoline/api/structisoline_1_1api_1_1CompileRefused.html) |
 | `isoline::api::ComponentRuntimeAccess` | [its own](https://contour-terminal.github.io/isoline/api/namespaceisoline_1_1api.html) |
+| `isoline::api::ContextSlotImportsRefused` | [its own](https://contour-terminal.github.io/isoline/api/structisoline_1_1api_1_1ContextSlotImportsRefused.html) |
 | `isoline::api::CpuFeature` | [`isoline::compiler::machine::CpuFeature`](https://contour-terminal.github.io/isoline/api/namespaceisoline_1_1compiler_1_1machine.html) |
 | `isoline::api::CpuFeatureChoice` | [its own](https://contour-terminal.github.io/isoline/api/namespaceisoline_1_1api.html) |
 | `isoline::api::CpuFeatures` | [`isoline::compiler::machine::CpuFeatures`](https://contour-terminal.github.io/isoline/api/classisoline_1_1compiler_1_1machine_1_1CpuFeatures.html) |

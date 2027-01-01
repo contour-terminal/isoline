@@ -111,6 +111,13 @@ Failure loadFailure(api::LoadError const& error, std::string_view input)
                                  .message = std::format(
                                      "{}: error: {}", input, api::describe(api::LoadError { refused })) };
             },
+            [input](api::ContextSlotImportsRefused const& refused) {
+                // The tool passes a module's own list alone.
+                return Failure { .refusal = Refusal::InternalError,
+                                 .message = std::format("{}: error: internal error: {}",
+                                                        input,
+                                                        api::describe(api::LoadError { refused })) };
+            },
             [input](binary::DecodeError const& decode) {
                 return Failure { .refusal = Refusal::ModuleMalformed,
                                  .message =

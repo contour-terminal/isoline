@@ -115,7 +115,8 @@ static_assert(DigestRefusalTexts.size() == std::to_underlying(DigestRefusal::Com
                                                                *std::pmr::new_delete_resource() };
                 auto const cancellation = isoline::compiler::CompileCancellation {};
                 auto const compiled =
-                    isoline::compiler::Compiler { config, *target, arena, cancellation }.compile(**module);
+                    isoline::compiler::Compiler { config, *target, arena, cancellation }.compile(**module,
+                                                                                                 {});
                 if (!compiled)
                     return std::unexpected { DigestRefusal::CompileRefused };
                 std::println(

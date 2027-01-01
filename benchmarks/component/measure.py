@@ -49,9 +49,15 @@ context slot 0 (issue #576, context-slots/README.md): five loops of a committed 
 tree's `isoline`, against the same loops as a core module and against the pinned Wasmtime. Times and counts are per
 loop iteration, taken as above. The runners' checksums are compared at one count they share, the instruction count's
 W + N, as each runner's timed runs have an N of their own. A runner whose program is absent skips its rows, a machine
-without valgrind counts no instructions, and one without taskset (macOS) times unpinned: each says so. The bars
-(CONTEXT_SLOT_BARS) are reported, not enforced. It writes out/component-context-slots-benchmark.json unless --json
-names another file; `check` counts the same rows' instructions and reports them too.
+without valgrind counts no instructions, and one without taskset (macOS) times unpinned: each says so. A run reports
+the bars (CONTEXT_SLOT_BARS) and enforces none. It writes out/component-context-slots-benchmark.json unless --json
+names another file.
+
+`check` counts the same rows' instructions. It holds the bars against the core module (`sin` and `malloc`), by
+instructions, as a time is no check's to judge on a shared machine; the bars against Wasmtime (`get` and `getset`) it
+reports. And it holds the counts the baseline pins under contextSlots.instructions for the tree's processor, to within
+the tolerance or CONTEXT_SLOT_PIN_SLACK: the loops run generated code alone, so neither the compiler nor its flags move
+them. For a processor without pins it prints the measured counts as the JSON to pin.
 
 Beside the steady state, `run` and `check` report load's first call, (I(1) - I(0)) / 1 with no warm-up: what
 a session's first load pays, the one-time set-up included, which the bar does not judge.
@@ -397,7 +403,7 @@ def releaseFlagsOf(tree):
 
 
 # What a baseline file names: a --baseline file from before one of them is refused, not a KeyError.
-BASELINE_KEYS = ("architecture", "compiler", "releaseFlags", "tolerance", "bar", "instructions")
+BASELINE_KEYS = ("architecture", "compiler", "releaseFlags", "tolerance", "bar", "instructions", "contextSlots")
 
 
 def requireKeys(baseline):
@@ -447,6 +453,12 @@ def busyTimes():
             values = [int(value) for value in fields[1:]]
             times[int(fields[0][3:])] = sum(values) - values[3] - values[4]
     return times
+
+
+def loadAverage():
+    """The system's load average over the last minute, None where Python has none to give, as on Windows."""
+    average = getattr(os, "getloadavg", None)
+    return average()[0] if average else None
 
 
 def idlestCore(seconds=2.0):
@@ -580,24 +592,33 @@ CONTEXT_SLOT_JUDGED = "isoline-component"
 
 
 class ContextSlotBar(typing.NamedTuple):
-    """A phase's bar: CONTEXT_SLOT_JUDGED's time over the runner over's is timeHolds() the limit, and, where
-    countsToo, its instructions are at most over's."""
+    """A phase's bar, which a run judges: CONTEXT_SLOT_JUDGED's time over the runner over's is timeHolds() the limit,
+    and, where countsToo, its instructions are at most over's. `check` times nothing: where enforced, it holds the
+    ratio of the instructions to the limit instead, and fails above it."""
     phase: str
     over: str
     timeHolds: typing.Callable
     limit: float
     countsToo: bool
+    enforced: bool
 
 
 # The bars ("Measuring" of docs/superpowers/specs/2026-12-29-context-slot-intrinsics-design.md): a bare access beats
 # Wasmtime's by time with no more instructions, and a libc call that keeps a stack frame comes within 10 % of the
 # core module's. sqrt, which keeps none, is the control.
 CONTEXT_SLOT_BARS = (
-    ContextSlotBar("get", "wasmtime-component", operator.lt, 1.00, True),
-    ContextSlotBar("getset", "wasmtime-component", operator.lt, 1.00, True),
-    ContextSlotBar("sin", "isoline-core", operator.le, 1.10, False),
-    ContextSlotBar("malloc", "isoline-core", operator.le, 1.10, False),
+    ContextSlotBar("get", "wasmtime-component", operator.lt, 1.00, True, False),
+    ContextSlotBar("getset", "wasmtime-component", operator.lt, 1.00, True, False),
+    ContextSlotBar("sin", "isoline-core", operator.le, 1.10, False, True),
+    ContextSlotBar("malloc", "isoline-core", operator.le, 1.10, False, True),
 )
+# The runners whose counts are pinned: Isoline's own, as Wasmtime's are not this tree's to hold.
+CONTEXT_SLOT_PINNED = ("isoline-component", "isoline-core")
+# How far a count may be from its pin where the tolerance allows less: half an instruction, as a loop has whole ones,
+# and a program's start varies by some thousands of them between two processes.
+CONTEXT_SLOT_PIN_SLACK = 0.5
+# The processors the baseline may pin counts for, as architectureOf() names Linux's: those with a code generator.
+CONTEXT_SLOT_PROCESSORS = ("aarch64", "x86_64")
 
 
 def wasmtimePath():
@@ -737,8 +758,9 @@ def contextSlotReportMarkdown(result):
     runners = result["tables"]["runners"]
     pinned = "not pinned" if result["core"] is None else f"pinned to core {result['core']}"
     before, after = result["load"]
+    load = "not known" if None in (before, after) else f"{before:.1f} before and {after:.1f} after"
     lines = [f"Measured on {result['machine']} with {result['tree']}; wall time {pinned}, {result['runs']} pairs per "
-             f"series, twice (A/A), load average {before:.1f} before and {after:.1f} after.", ""]
+             f"series, twice (A/A), load average {load}.", ""]
     lines += ["| loop | " + " | ".join(runners) + " | worst A/A |", "|---|" + "---:|" * (len(runners) + 1)]
     for phase, rows in result["times"].items():
         cells = " | ".join(f"{rows[name]['per_call'] * 1e9:.2f} ns" if name in rows else "" for name in runners)
@@ -777,25 +799,95 @@ def runContextSlots(arguments):
     if core is None and shutil.which("taskset"):
         core = idlestCore()
     print("wall time not pinned: no taskset" if core is None else f"wall time pinned to core {core}", flush=True)
-    before = os.getloadavg()[0]
+    before = loadAverage()
     times = measureContextSlotTimes(programs, runners, core, arguments.runs, arguments.target)
     result = {"machine": f"{platform.machine()} {platform.processor() or platform.system()}",
               "tree": tree.name, "valgrind": valgrind, "core": core, "runs": arguments.runs,
-              "load": [before, os.getloadavg()[0]], "tables": {"runners": [runner.name for runner in runners]},
+              "load": [before, loadAverage()], "tables": {"runners": [runner.name for runner in runners]},
               "instructions": instructions, "times": times}
     pathlib.Path(arguments.json or DEFAULT_CONTEXT_SLOTS_JSON).write_text(json.dumps(result, indent=2) + "\n")
     print(contextSlotReportMarkdown(result))
     return 0
 
 
-def checkContextSlots(tree, scratch):
-    """Counts the context-slots rows' instructions and reports them and the bars: no count is pinned and no bar
-    enforced yet, so that only a run that fails, or a wrong result, fails the check."""
+def contextSlotCountVerdicts(instructions):
+    """[(bar, ratio, "held" or "missed")] of the enforced bars, by instructions, {phase: {runner: count}}."""
+    verdicts = []
+    for bar in CONTEXT_SLOT_BARS:
+        if bar.enforced:
+            quotient = instructions[bar.phase][CONTEXT_SLOT_JUDGED] / instructions[bar.phase][bar.over]
+            verdicts.append((bar, quotient, "held" if quotient <= bar.limit else "missed"))
+    return verdicts
+
+
+def movedContextSlots(pins, instructions, tolerance):
+    """[(phase, runner, pinned, measured)] of the counts further from their pins than the tolerance and
+    CONTEXT_SLOT_PIN_SLACK allow."""
+    return [(phase, runner, pinned, instructions[phase][runner])
+            for phase, runners in pins.items() for runner, pinned in runners.items()
+            if abs(instructions[phase][runner] - pinned) > max(tolerance * pinned, CONTEXT_SLOT_PIN_SLACK)]
+
+
+def contextSlotPinsOf(instructions):
+    """The counts to pin, as the baseline spells them."""
+    return {phase: {runner: round(counts[runner], 1) for runner in CONTEXT_SLOT_PINNED if runner in counts}
+            for phase, counts in instructions.items()}
+
+
+def contextSlotPins(baseline, architecture, instructions):
+    """The baseline's pins for the processor, None where it has none. Refused where it names a processor there is no
+    code for, or where its pins are not of the very cells contextSlotPinsOf() gives: a pin that is missing, or whose
+    name is misspelt, would hold nothing and say nothing."""
+    pinned = baseline["contextSlots"].get("instructions")
+    if pinned is None:
+        raise Refused("the baseline's contextSlots names no instructions")
+    unknown = sorted(set(pinned) - set(CONTEXT_SLOT_PROCESSORS))
+    if unknown:
+        raise Refused(f"the baseline's contextSlots names processors other than {', '.join(CONTEXT_SLOT_PROCESSORS)}: "
+                      f"{', '.join(unknown)}")
+    if architecture not in pinned:
+        return None
+
+    def cellsOf(counts):
+        return {(phase, runner) for phase, runners in counts.items() for runner in runners or [""]}
+    pins = pinned[architecture]
+    mismatched = sorted(cellsOf(pins) ^ cellsOf(contextSlotPinsOf(instructions)))
+    if mismatched:
+        raise Refused(f"the baseline's contextSlots pins for {architecture} are not of the measured cells: missing or "
+                      f"unknown are {', '.join(' '.join(cell).strip() for cell in mismatched)}; measured: "
+                      f"{json.dumps(contextSlotPinsOf(instructions))}")
+    return pins
+
+
+def checkContextSlots(tree, scratch, baseline):
+    """Counts the context-slots rows' instructions, and holds them to the enforced bars and to the pins of the tree's
+    processor; how many it found missed or moved."""
     programs = contextSlotPrograms(tree)
+    if not programs["isoline"]:
+        raise Refused(f"{tree} has no {ISOLINE_CLI}")
     runners = contextSlotRunnersPresent(programs)
     instructions = measureContextSlotInstructions(programs, runners, scratch)
-    for line in contextSlotBarLines(None, instructions):
-        print(f"measure.py check: context-slots, reported, not enforced: {line}")
+    for bar, line in zip(CONTEXT_SLOT_BARS, contextSlotBarLines(None, instructions)):
+        if not bar.enforced:
+            print(f"measure.py check: context-slots, reported: {line}")
+    findings = 0
+    for bar, quotient, verdict in contextSlotCountVerdicts(instructions):
+        missed = verdict == "missed"
+        findings += missed
+        print(f"measure.py check: context-slots, enforced: {bar.phase}: {verdict}: {CONTEXT_SLOT_JUDGED} / {bar.over} "
+              f"{quotient:.3f} in instructions (the bar: at most {bar.limit:.2f})",
+              file=sys.stderr if missed else sys.stdout)
+    architecture = architectureOf(tree)
+    pins = contextSlotPins(baseline, architecture, instructions)
+    if pins is None:
+        print(f"measure.py check: context-slots: no counts are pinned for {architecture}; measured: "
+              f"{json.dumps(contextSlotPinsOf(instructions))}")
+        return findings
+    moved = movedContextSlots(pins, instructions, baseline["tolerance"])
+    for phase, runner, pinned, count in moved:
+        print(f"measure.py check: context-slots {phase} {runner}: {count:.1f} instructions per iteration, pinned at "
+              f"{pinned}: update the baseline's contextSlots with the cause", file=sys.stderr)
+    return findings + len(moved)
 
 
 # ---- the report ------------------------------------------------------------------------------------------
@@ -935,8 +1027,8 @@ def commandCheck(arguments):
         paths = phases.get(ONE_CALL_PHASE, {})
         if "typed" in paths and BASELINE in paths:
             print(f"measure.py check: {oneCallLine(engine, oneCallInstructions(tree, engine, list(paths), scratch))}")
-    checkContextSlots(tree, scratch)
-    return 1 if moved or missed else 0
+    contextSlotFindings = checkContextSlots(tree, scratch, baseline)
+    return 1 if moved or missed or contextSlotFindings else 0
 
 
 def main(argv=None):

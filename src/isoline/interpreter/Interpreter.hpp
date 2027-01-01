@@ -53,7 +53,9 @@ struct InvocationStorageDeleter
 /// every PollSiteTable site the reference polls at, through a runtime::PollGate whose countdown it commits
 /// to the store on every way out of running code; it enters every frame through one routine, which polls at
 /// FunctionEntry, checks StoreLimits::maxCallDepth (one count across every invocation in progress) and
-/// charges the frame's static cost (Store::chargeFrame()), which it gives back however the frame ends.
+/// charges the frame's static cost (Store::chargeFrame()), which it gives back however the frame ends. A
+/// context.get or context.set (runtime::FunctionInstance::contextSlot) enters no frame: it polls and charges
+/// nothing.
 ///
 /// Calls never recurse on the host stack: a call pushes a frame record of the invocation and the same
 /// dispatch runs on in the callee, a return pops it. A call within the module goes by code index; an

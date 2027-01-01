@@ -39,6 +39,7 @@
 #include <isoline/garbagecollection/ObjectLayout.hpp>
 #include <isoline/garbagecollection/StorageTypes.hpp>
 #include <isoline/meta/Check.hpp>
+#include <isoline/runtime/ContextSlot.hpp>
 #include <isoline/runtime/GcHeapView.hpp>
 #include <isoline/runtime/Interrupt.hpp>
 #include <isoline/runtime/RefSlot.hpp>
@@ -98,6 +99,34 @@ binary::GlobalType const& ModuleIndex::globalType(uint32_t global) const noexcep
     auto const defined = std::size_t { global } - _importedGlobals.size();
     ISOLINE_INVARIANT(defined < _module->globals.size());
     return _module->globals[defined].type;
+}
+
+bool areContextSlotImports(ModuleIndex const& index,
+                           std::span<runtime::ContextSlotImport const> imports) noexcept
+{
+    auto const isAscending = std::ranges::adjacent_find(imports,
+                                                        std::ranges::greater_equal {},
+                                                        &runtime::ContextSlotImport::function)
+                             == imports.end();
+    return isAscending && std::ranges::all_of(imports, [&](runtime::ContextSlotImport const& import) {
+               auto const& access = import.access;
+               if (import.function >= index.importedFunctionCount()
+                   || access.slot >= runtime::ContextSlotCount)
+                   return false;
+               auto const& type = index.module().funcType(index.functionType(import.function));
+               auto const isGet = access.direction == runtime::ContextSlotDirection::Get;
+               auto const& carried = isGet ? type.results : type.params;
+               auto const& other = isGet ? type.params : type.results;
+               auto const kind = access.width == runtime::ContextSlotWidth::Bits32 ? binary::ValueKind::I32
+                                                                                   : binary::ValueKind::I64;
+               return other.empty() && carried.size() == 1 && carried[0].kind == kind;
+           });
+}
+
+bool areContextSlotImports(binary::Module const& module, std::span<runtime::ContextSlotImport const> imports)
+{
+    return imports.empty()
+           || areContextSlotImports(ModuleIndex { module, *std::pmr::new_delete_resource() }, imports);
 }
 
 binary::Instruction const* ModuleIndex::constantInitializer(uint32_t global) const noexcept
@@ -168,6 +197,16 @@ namespace
                     return !binary::OpcodeTable[std::to_underlying(instruction.opcode)].proposal.has_value();
             }
         });
+    }
+
+    /// The operation that makes @p access.
+    [[nodiscard]] intermediate::Operation contextSlotOperationOf(runtime::ContextSlotAccess access) noexcept
+    {
+        using enum intermediate::Operation;
+        auto const isWide = access.width == runtime::ContextSlotWidth::Bits64;
+        if (access.direction == runtime::ContextSlotDirection::Get)
+            return isWide ? ContextSlotGet64 : ContextSlotGet32;
+        return isWide ? ContextSlotSet64 : ContextSlotSet32;
     }
 
     /// Whether a struct field or an array element holds a reference: a write barrier stands before its store
@@ -535,6 +574,9 @@ namespace
         /// call.
         [[nodiscard]] Outcome callOf(binary::Instruction const& instruction, CallFormRow const& form);
         [[nodiscard]] Outcome call(binary::Instruction const& instruction, CallFormRow const& form);
+        /// A call of a listed import (TranslationInput::contextSlots) as @p access: a set takes its value off
+        /// the stack, a get leaves the slot's on it.
+        void accessContextSlot(runtime::ContextSlotAccess access);
         [[nodiscard]] Outcome calleeTypes(binary::FuncType const& type);
         /// A call that is a safepoint (P5b Decision D16), the countdown stored: emitted with its roots and,
         /// inside a try_table, its exception edges, whose landing pads follow; its results then replace its
@@ -1406,6 +1448,17 @@ namespace
     Translation::Outcome Translation::call(binary::Instruction const& instruction, CallFormRow const& form)
     {
         auto const callee = instruction.a;
+        // Before anything is stored or reserved for a callee: a context slot access has none.
+        auto const slots = _input.contextSlots;
+        if (auto const listed =
+                std::ranges::lower_bound(slots, callee, {}, &runtime::ContextSlotImport::function);
+            listed != slots.end() && listed->function == callee)
+        {
+            accessContextSlot(listed->access);
+            // A tail call's results are this function's, on top of the stack as its return takes them.
+            return form.ending == CallEnding::Tail ? branch(static_cast<uint32_t>(_frames.size() - 1))
+                                                   : Outcome {};
+        }
         auto const& type = _module.funcType(_input.index.functionType(callee));
         if (auto typed = calleeTypes(type); !typed)
             return typed;
@@ -1431,6 +1484,19 @@ namespace
             && _frames.back().kind == ConstructKind::Loop)
             _frames.back().interruptCover = LoopInterruptCover::ByCallee;
         return {};
+    }
+
+    void Translation::accessContextSlot(runtime::ContextSlotAccess access)
+    {
+        auto const operation = contextSlotOperationOf(access);
+        auto const slot = std::array { uint64_t { access.slot } };
+        if (access.direction == runtime::ContextSlotDirection::Set)
+        {
+            emitEffect(operation, std::array { pop() }, slot);
+            return;
+        }
+        auto const type = access.width == runtime::ContextSlotWidth::Bits32 ? Type::I32 : Type::I64;
+        _stack.push_back(emitValue(operation, type, {}, slot));
     }
 
     Translation::Outcome Translation::endCall(CallFormRow const& form,

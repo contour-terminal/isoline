@@ -9,6 +9,7 @@
 #include <array>
 #include <cstdint>
 #include <memory_resource>
+#include <span>
 #include <string_view>
 #include <utility>
 
@@ -21,6 +22,7 @@
 #include <isoline/compiler/machine/TargetTable.hpp>
 #include <isoline/compiler/machine/testing/ForwardingTarget.hpp>
 #include <isoline/execution/testing/CompileOne.hpp>
+#include <isoline/runtime/ContextSlot.hpp>
 #include <isoline/runtime/CountingArena.hpp>
 #include <isoline/runtime/ExecutionMode.hpp>
 #include <isoline/runtime/MemoryLayout.hpp>
@@ -178,15 +180,18 @@ inline constexpr auto GuardPageLayout =
 /// The code of @p module compiled for @p config.
 /// @param module The module.
 /// @param config The configuration.
+/// @param contextSlots Its imports compiled as context slot accesses.
 /// @return Its code, its bytes held.
-[[nodiscard]] inline compiler::CompiledCode compiled(validate::ValidatedModule const& module,
-                                                     compiler::CompileConfig const& config)
+[[nodiscard]] inline compiler::CompiledCode compiled(
+    validate::ValidatedModule const& module,
+    compiler::CompileConfig const& config,
+    std::span<runtime::ContextSlotImport const> contextSlots = {})
 {
     auto const target = compiler::machine::createTarget(config.target);
     REQUIRE(target.has_value());
     auto arena = runtime::CountingArena { uint64_t { 1 } << 32, *std::pmr::new_delete_resource() };
     auto const cancellation = compiler::CompileCancellation {};
-    auto code = compiler::Compiler { config, **target, arena, cancellation }.compile(module);
+    auto code = compiler::Compiler { config, **target, arena, cancellation }.compile(module, contextSlots);
     REQUIRE(code.has_value());
     return std::move(*code);
 }
@@ -204,7 +209,7 @@ inline constexpr auto GuardPageLayout =
     auto const lowering = GcLoweringTarget { **target };
     auto arena = runtime::CountingArena { uint64_t { 1 } << 32, *std::pmr::new_delete_resource() };
     auto const cancellation = compiler::CompileCancellation {};
-    auto code = compiler::Compiler { config, lowering, arena, cancellation }.compile(module);
+    auto code = compiler::Compiler { config, lowering, arena, cancellation }.compile(module, {});
     REQUIRE(code.has_value());
     return std::move(*code);
 }

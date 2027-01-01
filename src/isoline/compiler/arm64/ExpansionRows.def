@@ -67,7 +67,8 @@ ISOLINE_ARM64_EXPANSION_ROW(ExclusiveCompareExchange, NarrowCompare,
 // table's size, UndefinedElement), or cbz of the row to it (LoadTableRow's null slot, UninitializedElement). There
 // the step countdown stored first where the pseudo names it, PendingAbrupt's kind, code and subject presence in one
 // store of w16 (movz and movk of its two halves: Arm64Expansion.pendingWordsAreTwoHalfwords), the subject's bits,
-// and on to the trap exit.
+// and on to the trap exit. CheckTable names an index it has zero-extended for its compare; LoadTableRow names the
+// operand's own register, whose high half is no part of an i32 (SubjectIsWord): zero-extended here, off the hot path.
 ISOLINE_ARM64_EXPANSION_ROW(TrapIfSubject, Only,
     defer(DeferredOrder::Body, Site),
         when(Counted, instruction(form(Mnemonic::StrX), { TrapCountdown, stateAddress(StateField::StepsLeft) },
@@ -83,13 +84,16 @@ ISOLINE_ARM64_EXPANSION_ROW(TrapIfSubject, Only,
 
 ISOLINE_ARM64_EXPANSION_ROW(TrapIfZeroSubject, Only,
     defer(DeferredOrder::Body, Site),
-        when(Counted, instruction(form(Mnemonic::StrX), { TrapCountdown, stateAddress(StateField::StepsLeft) },
+        when(Counted, instruction(form(Mnemonic::StrX), { ZeroTrapCountdown, stateAddress(StateField::StepsLeft) },
                                   ExpansionAccess::Memory)),
         instruction(form(Mnemonic::MovzW), { PendingScratch, PendingWordLow, imm(0) }),
         instruction(form(Mnemonic::MovkW), { PendingScratch, PendingWordHigh, imm(1) }),
         instruction(form(Mnemonic::StrW), { PendingScratch, stateAddress(StateField::Pending) }, ExpansionAccess::Memory),
-        instruction(form(Mnemonic::StrX), { TrapSubject, stateAddress(StateField::PendingSubject) },
-                    ExpansionAccess::Memory),
+        when(SubjectIsWord, instruction(form(Mnemonic::OrrW), { PendingScratch, Zero, TrapSubject })),
+        when(SubjectIsWord, instruction(form(Mnemonic::StrX), { PendingScratch, stateAddress(StateField::PendingSubject) },
+                                      ExpansionAccess::Memory)),
+        unless(SubjectIsWord, instruction(form(Mnemonic::StrX), { TrapSubject, stateAddress(StateField::PendingSubject) },
+                                        ExpansionAccess::Memory)),
         branchToFunction(form(Mnemonic::B), { functionLabel(FunctionLabel::TrapExit) }),
     endDefer(),
     branchTo(form(Mnemonic::CbzX), { TrapTested, label() }, Site))

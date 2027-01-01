@@ -736,6 +736,18 @@ template <std::size_t N>
     return machine::meaning::load(machine::meaning::add(record, record.builder->constant(offset, 64)), 8);
 }
 
+/// The address of the context slot the `slot` immediate names, in the execution state
+/// (ExecutionState::contextSlots, #576).
+template <std::size_t N>
+[[nodiscard]] constexpr machine::MeaningTerm<N> contextSlotAddress(machine::MeaningBuilder<N>& build)
+{
+    namespace meaning = machine::meaning;
+    auto const state = build.variable(operationVariableOf(OperationContext::ExecutionState), 64);
+    auto const slot = build.variable(operationVariableOf(ImmediateField::ContextSlot), 64);
+    auto const slots = build.constant(layoutOf(ExecutionStateField::ContextSlots).offset, 64);
+    return meaning::add(meaning::add(state, slots), meaning::mul(slot, build.constant(sizeof(uint64_t), 64)));
+}
+
 // The float operations' building blocks (#538): what Wasm's float instructions share.
 
 /// Float operand @p operand, @p width bits of its register: an F32's low 32 bits, an F64's 64, a V128's 128.

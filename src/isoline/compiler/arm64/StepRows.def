@@ -477,10 +477,12 @@ ISOLINE_ARM64_STEP_ROW(CheckAlignment,
 
 // loadTableRow: the dispatch row a table slot holds (operand 0, checkTable's guarded address) at the slot's row
 // offset (immediate 1), by one ldur, then cbz of the row to the trap the instruction carries (immediate 2,
-// UninitializedElement), naming the index (operand 1): no flags.
+// UninitializedElement), naming the index (operand 1) at its own width, as an i32's register may hold a dirty high
+// half: no flags.
 ISOLINE_ARM64_STEP_ROW(LoadTableRow,
     instruction(LdurX, { def(General0), memoryAt(Operand0, 1) }),
-    trap(Pseudo::TrapIfZeroSubject, { use(General0), trapCodeOf(2), use(Operand1) }),
+    trap(Pseudo::TrapIfZeroSubject, { use(General0), trapCodeOf(2), use(Operand1), imm(W32) }).unless(Index64),
+    trap(Pseudo::TrapIfZeroSubject, { use(General0), trapCodeOf(2), use(Operand1), imm(X64) }).when(Index64),
     bind({ def(Result), use(General0) }))
 
 // A table's view (immediate 0, #541's L9): table 0's from the instance context (TableIsZero), any other's entry of
@@ -1419,6 +1421,19 @@ ISOLINE_ARM64_STEP_ROW(StoreGlobal,
     instruction(StrX, { use(General3), memoryAtOffset(General1, 0) }).when(ReferenceValue),
     instruction(UbfmX, { def(General4), use(Operand0), imm(RefAddressShift), imm(63) }).when(ReferenceValue),
     instruction(StrX, { use(General4), memoryAtOffset(General1, CellHighWord) }).when(ReferenceValue))
+
+// The context slots (#576): one access of the whole slot in the execution state. An i32's get is ldr x too, since the
+// last set's str x forwards to it: a loop of one get and one set takes about 1.7 cycles an iteration on an M1 Max, and
+// about 6.8 with ldr w. It may so leave a dirty high half in its register, as any I32's may have: every reader takes the
+// low half, a trap site that names the i32 included (TrapIfZeroSubject), and AlwaysWWrittenI32Operations does not list
+// it. A set of an i32 clears the high half first, unless it is known to be zero.
+ISOLINE_ARM64_STEP_ROW(ContextSlotGet32, instruction(LdrX, { def(Result), contextSlotAt(0) }))
+ISOLINE_ARM64_STEP_ROW(ContextSlotGet64, instruction(LdrX, { def(Result), contextSlotAt(0) }))
+ISOLINE_ARM64_STEP_ROW(ContextSlotSet32,
+    instruction(StrX, { use(Operand0), contextSlotAt(0) }).when(HighHalfZero),
+    instruction(OrrW, { def(General0), use(Zero), use(Operand0) }).unless(HighHalfZero),
+    instruction(StrX, { use(General0), contextSlotAt(0) }).unless(HighHalfZero))
+ISOLINE_ARM64_STEP_ROW(ContextSlotSet64, instruction(StrX, { use(Operand0), contextSlotAt(0) }))
 
 // memory_base and memory_bound [memory]: the memory's view, then its base or its length in bytes.
 ISOLINE_ARM64_STEP_ROW(MemoryBase,

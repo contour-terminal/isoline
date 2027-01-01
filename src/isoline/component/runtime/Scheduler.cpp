@@ -43,6 +43,8 @@ namespace
 Scheduler::~Scheduler()
 {
     ISOLINE_PRECONDITION(_threads.empty());
+    // No thread's context slots stay published: the store outlives them.
+    ISOLINE_PRECONDITION(innermostThread() == nullptr);
 }
 
 Thread* Scheduler::innermostThread() const noexcept

@@ -22,7 +22,8 @@ void Writer::emitTrap(Pseudo pseudo, std::span<machine::MachineOperand const> op
         emit(pseudo, operands);
         return;
     }
-    auto withCountdown = std::array<machine::MachineOperand, 4> {};
+    auto withCountdown =
+        std::array<machine::MachineOperand, machine::mostTrapSiteOperandsOf(PseudoContractTable)> {};
     Require(operands.size() < withCountdown.size());
     std::ranges::copy(operands, withCountdown.begin());
     withCountdown[operands.size()] = use(*_trapCountdown);
