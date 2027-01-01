@@ -78,9 +78,9 @@ Each region's bytes, sixteen to a line, each line led by its offset:
 
 ```
 $ isoline_inspect tests/inspect/named.wat --dump=hex --function=square
-square (function, 0x10, 373 bytes):
-  00000010  55 48 89 e5 49 8b 07 80 38 00 0f 85 87 00 00 00
-  00000020  4d 8b 5f 08 4d 85 db 0f 84 7a 00 00 00 49 ff cb
+square (function, 0x10, 327 bytes):
+  00000010  f3 0f 1e fa 55 48 89 e5 49 8b 07 80 78 07 00 0f
+  00000020  85 40 00 00 00 49 83 6f 08 01 0f 82 30 00 00 00
   …
 ```
 
@@ -92,26 +92,31 @@ offset within it:
 
 ```
 $ isoline_inspect tests/inspect/named.wat --dump=asm --function=switch
-switch (function, 0x2f7, 501 bytes):
-  000002f7  55                            push rbp
-  000002f8  48 89 e5                      mov rbp, rsp
-  000002fb  49 8b 07                      mov rax, qword ptr [r15]
-  000002fe  80 38 00                      cmp byte ptr [rax], 0
-  00000301  0f 85 fb 00 00 00             jne 251  # 00000402 <switch+0x10b>
+switch (function, 0x29a, 406 bytes):
+  0000029a  f3 0f 1e fa                   endbr64
+  0000029e  55                            push rbp
+  0000029f  48 89 e5                      mov rbp, rsp
+  000002a2  49 8b 07                      mov rax, qword ptr [r15]
+  000002a5  80 78 07 00                   cmp byte ptr [rax + 7], 0
+  000002a9  0f 85 78 00 00 00             jne 120  # 00000327 <switch+0x8d>
   …
-  00000371  48 8d 35 56 01 00 00          lea rsi, [rip + 342]  # 000004ce <switch+0x1d7>
-  00000378  48 63 14 96                   movsxd rdx, dword ptr [rsi + 4*rdx]
-  0000037c  48 01 d6                      add rsi, rdx
-  0000037f  ff e6                         jmp rsi
+  000002eb  48 8d 15 1f 00 00 00          lea rdx, [rip + 31]  # 00000311 <switch+0x77>
+  000002f2  48 63 0c 8a                   movsxd rcx, dword ptr [rdx + 4*rcx]
+  000002f6  48 01 ca                      add rdx, rcx
+  000002f9  3e ff e2                      notrack jmp rdx
   …
-  000004ce  de fe ff ff                   .long -290
-  000004d2  b3 fe ff ff                   .long -333
-  000004d6  09 ff ff ff                   .long -247
+  00000311  f2 ff ff ff                   .long -14
+  00000315  eb ff ff ff                   .long -21
+  00000319  f9 ff ff ff                   .long -7
+  …
 ```
 
-The function opens with its entry poll (the interrupt flag, through the pointer at `[r15]`), its charges and the
-native-stack check; the `lea`/`movsxd`/`add`/`jmp` run is the `br_table`'s dispatch through the jump table
-at `0x4ce`, whose three entries close the listing.
+The function opens with its entry poll (the interrupt, by the last byte of the word that `[r15]` points at, then
+the step countdown), its charges and the native-stack check; the `lea`/`movsxd`/`add`/`jmp` run is the
+`br_table`'s dispatch through the jump table at `0x311`, whose three entries follow the function's returns. After
+them comes what runs rarely: a jump to the trap exit, the `add` that gives the step countdown back what an
+exhausted entry poll took, then that poll's slow path. The `endbr64` and the `notrack` are for processors that
+check indirect branches (Intel CET).
 
 The branch displacement is relative to the instruction's end, as `llvm-mc --disassemble` prints it; the
 comment names the absolute offset. Jump-table entries show as `.long`s (each a signed displacement from its

@@ -128,29 +128,46 @@ ran one that kept `StubReserve` bytes free; a larger one checks like any other.
 
 ## The poll fast path
 
-A poll tests the store's interrupt flag, then charges its step. The flag's address is an IR value of its own,
-`InterruptFlagAddress`, which `Poll` takes beside the countdown: it is the same for a whole execution, so it is
-pure, and a loop keeps it in a register (*Loops*, below). A back edge's poll then loads only the flag byte:
+A poll tests the store's interrupt, then charges its step. The interrupt is one 64-bit atomic of the store's
+`runtime::Interrupter`, the **step word**: 1 while the store runs, 2^64 - 1 once it is interrupted. Its address is an IR
+value of its own, `InterruptFlagAddress`, which `Poll` takes beside the countdown: it is the same for a whole execution,
+so it is pure, and a loop keeps it in a register (*Loops*, below). A back edge's poll then subtracts the word from the
+countdown and leaves on one branch, for an interrupt, a last step and a spent countdown alike (#576;
+[the design](superpowers/specs/2026-12-30-back-edge-poll-design.md)):
 
 | Target | A loop's poll | Instructions |
 |---|---|---|
-| x86-64 | `cmp byte ptr [flag], 0; jne slow; sub countdown, 1; jb exhausted` | 4 |
-| arm64 | `ldrb w16, [flag]; cbnz w16, slow; cbz countdown, slow; sub countdown, countdown, #1` | 4 |
+| x86-64 | `mov rax, [flag]; sub countdown, rax; jbe slow` | 3 |
+| arm64 | `ldr x16, [flag]; subs countdown, countdown, x16; b.ls slow` | 3 |
 
-x86-64 decrements and tests at once (`sub` borrows to the slow path, which undoes the borrow before it stores
-the countdown, so no reader sees it wrap); arm64 tests the countdown before it decrements it (P6's
-"Interrupt flag" decision). A function entry's poll (`PollStored`, whose countdown the execution state holds)
-loads the address first: `mov rax, [r15+InterruptFlag]` on x86-64, `ldr x16, [x28, #InterruptFlag]` on arm64.
-In a loop that calls, or one past its register budget, the address is not hoisted, and the loop loads it
-again before each poll, into a register of its own. A site that charges no step (the
-`Atomic` poll, `StepCharge::None`) still tests the countdown, which an observed store lends as 0, but
-decrements nothing.
+| Countdown before the poll | Running (the word is 1) | Interrupted (the word is 2^64 - 1) |
+|---|---|---|
+| 2 or more | goes on, one step less | slow path |
+| 1 | slow path, which charges the last step and goes on with 0 | slow path |
+| 0: spent, or lent by an observed store | slow path: the observer, the interrupt, the limit | slow path |
 
-Cranelift's epoch check, at the pinned Wasmtime, is 3 instructions a back edge on arm64 (`ldr; cmp; b.hs`, its
-epoch pointer and deadline kept in registers). Isoline's fourth is the step charge, which epoch interruption does
-not make. Every function entry, and every back edge but those below, tests the flag at every poll (spec §7), so
-an interrupt is seen within one poll; a shorter form that tested it only every N polls was rejected for that
-reason.
+- **The slow path gives back first what was taken**, by adding the same register to the countdown, so no reader sees the
+  subtraction. It never loads the word again, which another thread may have changed since.
+- **The branch is "lower or same"** (`b.ls`, `jbe`), not "lower": an interrupted word equals a countdown of 2^64 - 1, the
+  default step limit, which a loop can poll with where a component's thread waits and goes on in a later invocation.
+- **x86-64 does not subtract from memory** (`sub countdown, [flag]; jbe slow`, 2 instructions): what was taken would then
+  be unknown, and at the ends of the range could not be told.
+- A site that charges no step (the `Atomic` poll, `StepCharge::None`) makes the same test and takes nothing
+  (`cmp countdown, rax`, `subs xzr, countdown, x16`): an observed store lends a countdown of 0, which must reach its
+  observer.
+
+Every other reader tests one byte of the word, its most significant one (`Interrupter::InterruptByteOffset`, 7): 0 while
+running and 0xFF once interrupted. A function entry's poll (`PollStored`, whose countdown the execution state holds)
+loads the address first, `mov rax, [r15+InterruptFlag]` on x86-64 and `ldr x16, [x28, #InterruptFlag]` on arm64, then
+tests the byte and the countdown: x86-64 decrements and tests at once (`sub` borrows to the slow path, which undoes the
+borrow); arm64 tests the countdown before it decrements it (P6's "Interrupt flag" decision). In a loop that calls, or
+one past its register budget, the address is not hoisted, and the loop loads it again before each poll, into a register
+of its own.
+
+Cranelift's epoch check, at the pinned Wasmtime, is 3 instructions a back edge too (`ldr; cmp; b.hs`, `mov; cmp; jae`, its
+epoch pointer and deadline kept in registers), and charges no step. Every function entry, and every back edge but those
+below, tests the interrupt at every poll (spec §7), so an interrupt is seen within one poll; a shorter form that tested it
+only every N polls was rejected for that reason.
 
 ### Back edges that call
 
@@ -188,8 +205,8 @@ store in full, so an interrupt still beats `StepLimitExceeded` there; and an obs
 if such code runs under one (possible only for a module without `ObserverOnly` sites), since an observed store
 lends a countdown of 0 and every poll takes the slow path.
 
-The flag's load is only a hint: acting on an interrupt goes through `PollSlow` → `Store::poll`, which reads
-the interrupter's state with acquire ordering, so the argument holds on every target. The slow path keeps
+The word's load is only a hint: acting on an interrupt goes through `PollSlow` → `Store::poll`, which reads
+the same atomic with acquire ordering, so the argument holds on every target. The slow path keeps
 every register the host call clobbers but `PollScratch` (rax) (`pollKeptRegisters()`), on the stack below the
 frame.
 

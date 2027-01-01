@@ -1238,7 +1238,7 @@ template <std::size_t N>
 /// What an allocation's inline fast path (reserve_object, reserve_array) gives and writes for an object of
 /// @p bytes (P20b, D5): where the GC heap view's bump pointer plus the bytes stays within its limit, the
 /// stored step countdown holds the steps they charge (⌈bytes / runtime::AllocationStepBytes⌉,
-/// runtime::stepsCharged()) and the interrupt flag is clear, the object's Ref word, its offset (the bump
+/// runtime::stepsCharged()) and the store is not interrupted, the object's Ref word, its offset (the bump
 /// pointer) above the kind of its type (OperationContext::TypeKind) viewed by any, and the bump pointer
 /// advanced and the countdown less the steps are stored; elsewhere a null's word, 0, and both are stored as
 /// they were.
@@ -1257,12 +1257,15 @@ template <std::size_t N>
     auto const charged = meaning::lshr(
         meaning::add(bytes, build.constant(runtime::AllocationStepBytes - 1, 64)),
         build.constant(static_cast<uint64_t>(std::countr_zero(runtime::AllocationStepBytes)), 64));
-    auto const flag = meaning::load(wordAt(state, layoutOf(ExecutionStateField::InterruptFlag).offset), 1);
+    auto const interrupted =
+        meaning::load(meaning::add(wordAt(state, layoutOf(ExecutionStateField::InterruptFlag).offset),
+                                   build.constant(runtime::Interrupter::InterruptByteOffset, 64)),
+                      1);
     auto const fits =
         meaning::bitAnd(meaning::bitAnd(meaning::bitNot(meaning::unsignedLess(
                                             wordAt(view, layoutOf(GcHeapViewField::Limit).offset), end)),
                                         meaning::bitNot(meaning::unsignedLess(steps, charged))),
-                        meaning::equal(flag, build.constant(0, 8)));
+                        meaning::equal(interrupted, build.constant(0, 8)));
     auto const kind = meaning::bitOr(
         build.variable(operationVariableOf(OperationContext::TypeKind), 64),
         build.constant(uint64_t { std::to_underlying(binary::AbstractHeapType::Any) } << RefWordHeapKindShift,

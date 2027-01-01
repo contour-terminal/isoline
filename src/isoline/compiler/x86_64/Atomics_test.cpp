@@ -878,12 +878,12 @@ TEST_CASE("X86Atomics.loopCountersBranchOnTheirOwnFlags")
 
 TEST_CASE("X86Atomics.backEdgePollsLoadTheFlagOnce")
 {
-    // A loop's back-edge poll compares the interrupt flag at an address a register holds
-    // (Operation::InterruptFlagAddress): cmp byte ptr [reg], 0, once per poll. A loop that calls nothing
-    // leaves the address with its constants (HoistLoopConstants), so no mov from the execution state's flag
-    // field ([r15], its first) stays between its header and its back edge; a loop around a call hoists
-    // nothing, and loads it where it polls. In Production code that call covers the back edge, which tests no
-    // flag at all (#42 item 1).
+    // A loop's back-edge poll loads the step word at an address a register holds
+    // (Operation::InterruptFlagAddress): mov rax, qword ptr [reg] and a sub of it, once per poll. A loop that
+    // calls nothing leaves the address with its constants (HoistLoopConstants), so no mov from the execution
+    // state's flag field ([r15], its first) stays between its header and its back edge; a loop around a call
+    // hoists nothing, and loads it where it polls. In Production code that call covers the back edge, which
+    // tests no flag at all (#42 item 1).
     static_assert(isoline::compiler::layoutOf(isoline::compiler::ExecutionStateField::InterruptFlag).offset
                   == 0);
     using isoline::runtime::ExecutionMode;
@@ -892,7 +892,7 @@ TEST_CASE("X86Atomics.backEdgePollsLoadTheFlagOnce")
         std::string_view name;
         ExecutionMode mode;       ///< The compile's mode.
         std::size_t addressLoads; ///< mov reg, qword ptr [r15] within the loop.
-        std::size_t flagCompares; ///< cmp byte ptr [reg], 0 within the loop.
+        std::size_t wordLoads;    ///< mov rax, qword ptr [reg], then sub countdown, rax, within the loop.
     };
     auto const cases = isoline::execution::testing::loops::loopCases();
     for (auto const& row:
@@ -931,7 +931,8 @@ TEST_CASE("X86Atomics.backEdgePollsLoadTheFlagOnce")
         REQUIRE(loop.has_value());
         auto listing = std::string {};
         auto addressLoads = std::size_t { 0 };
-        auto flagCompares = std::size_t { 0 };
+        auto wordLoads = std::size_t { 0 };
+        auto previous = std::string_view {};
         for (auto const& [at, text]: texts)
         {
             if (at < loop->first || at > loop->second)
@@ -939,12 +940,14 @@ TEST_CASE("X86Atomics.backEdgePollsLoadTheFlagOnce")
             listing += text + "; ";
             if (text.starts_with("mov ") && text.ends_with("qword ptr [r15]"))
                 ++addressLoads;
-            if (text.starts_with("cmp byte ptr [") && text.ends_with("], 0"))
-                ++flagCompares;
+            if (previous.starts_with("mov rax, qword ptr [") && text.starts_with("sub ")
+                && text.ends_with(", rax"))
+                ++wordLoads;
+            previous = text;
         }
         INFO(listing);
         CHECK(addressLoads == row.addressLoads);
-        CHECK(flagCompares == row.flagCompares);
+        CHECK(wordLoads == row.wordLoads);
     }
 }
 
@@ -952,8 +955,8 @@ TEST_CASE("X86Atomics.atomicPollChargesNoStep")
 {
     // The Atomic poll, emitted for a store with a poll observer, charges nothing (PollSiteTable's charge
     // column): it checks the interrupt and leaves the countdown alone, so an observed run takes the steps an
-    // unobserved one does. Against the same function compiled without it, it adds one interrupt check and no
-    // countdown decrement, nor the borrow's undo.
+    // unobserved one does. Against the same function compiled without it, it adds one comparison of the
+    // countdown with the step word (cmp, jbe) and no subtraction, nor its undo.
     auto const i32 = ValueType { isoline::binary::I32 };
     auto const builder = sharedModule(FuncType { .params = { i32 }, .results = { i32 } },
                                       code({ localGet(0), atomic(Opcode::I32AtomicLoad) }));
@@ -971,8 +974,10 @@ TEST_CASE("X86Atomics.atomicPollChargesNoStep")
     auto const countOf = [](std::span<std::string_view const> names, std::string_view name) {
         return std::ranges::count(names, name);
     };
-    CHECK(countOf(observed, "Cmp8MI") == countOf(unobserved, "Cmp8MI") + 1);
-    for (auto const name: std::to_array<std::string_view>({ "Sub64RI8", "Sub64MI8", "Add64RI8", "Add64MI8" }))
+    CHECK(countOf(observed, "Jcc.be") == countOf(unobserved, "Jcc.be") + 1);
+    CHECK(countOf(observed, "Cmp64RR") == countOf(unobserved, "Cmp64RR") + 1);
+    for (auto const name: std::to_array<std::string_view>(
+             { "Sub64RI8", "Sub64MI8", "Sub64RR", "Add64RI8", "Add64MI8", "Add64RR", "Cmp8MI" }))
     {
         INFO(name);
         CHECK(countOf(observed, name) == countOf(unobserved, name));

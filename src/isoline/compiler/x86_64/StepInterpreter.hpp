@@ -117,7 +117,8 @@ enum class FixedOffset : uint8_t
     GcHeapBump,       ///< runtime::GcHeapView::bump: where the next inline allocation starts.
     GcHeapLimit,      ///< runtime::GcHeapView::limit: where inline allocations end.
     StepsLeft,        ///< ExecutionState::stepsLeft: the stored step countdown.
-    InterruptFlag,    ///< ExecutionState::interruptFlag: the interrupt flag's address.
+    InterruptFlag,    ///< ExecutionState::interruptFlag: the step word's address.
+    InterruptByte,    ///< The step word's interrupt byte (runtime::Interrupter::InterruptByteOffset).
     GcHeapZero,       ///< runtime::GcHeapView::zero: a word of 0, where no referent keeps a TypeId.
     GcHeapDisplays,   ///< runtime::GcHeapView::displays: the supertype displays, by TypeId.
     DisplayDepth,     ///< runtime::DisplayEntry::depth.
@@ -171,6 +172,7 @@ inline constexpr auto FixedOffsetValues = std::to_array<int64_t>({
     static_cast<int64_t>(layoutOf(GcHeapViewField::Limit).offset),
     static_cast<int64_t>(layoutOf(ExecutionStateField::StepsLeft).offset),
     static_cast<int64_t>(layoutOf(ExecutionStateField::InterruptFlag).offset),
+    int64_t { runtime::Interrupter::InterruptByteOffset },
     static_cast<int64_t>(layoutOf(GcHeapViewField::Zero).offset),
     static_cast<int64_t>(layoutOf(GcHeapViewField::Displays).offset),
     static_cast<int64_t>(layoutOf(DisplayEntryField::Depth).offset),

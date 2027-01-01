@@ -572,9 +572,13 @@ inline constexpr auto Windows64Convention = machine::ConventionRow {
     .pointerReturned = machine::PointerReturned::Yes,
 };
 
-/// The scratch register of a poll's fast path, for the interrupt flag's pointer (the stored countdown is
-/// adjusted in place): what a poll clobbers, its slow path keeping every other register its host call would
-/// clobber (pollSlowPath()). Every register more is one a loop cannot keep across its poll.
+/// The scratch register of a poll's fast path. Pseudo::Poll, a loop's, holds the interrupter's step word in
+/// it (runtime::Interrupter); where it charges a step, its slow path gives back what it took from the
+/// countdown by adding this register, so nothing may overwrite it before that undo. Pseudo::PollStored holds
+/// the word's address in it, and then, where it charges nothing, the countdown it tests;
+/// Pseudo::PollCountdown does not use it. It is what a poll clobbers, its slow path keeping every other
+/// register its host call would clobber (pollSlowPath()). Every register more is one a loop cannot keep
+/// across its poll.
 inline constexpr auto PollScratch = std::to_array({ physical(Gpr::Rax) });
 
 /// A poll's convention (machine::Convention::Safepoint): it preserves every register but PollScratch, xmm16

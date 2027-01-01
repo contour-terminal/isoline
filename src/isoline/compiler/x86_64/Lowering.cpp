@@ -1131,12 +1131,14 @@ namespace
             return 0;                 // uncovered(exhaustive-switch)
         }
 
-        /// @return [rax], [rsp], [rbp − pushed] or [rbp].
+        /// @return [rax], [rax + 7], [rsp], [rbp − pushed] or [rbp].
         [[nodiscard]] MachineOperand tableOperand(int32_t which) const noexcept
         {
             switch (static_cast<FrameOperand>(which))
             {
                 case FrameOperand::AtScratch: return at(Gpr::Rax);
+                case FrameOperand::AtInterruptByte:
+                    return at(Gpr::Rax, runtime::Interrupter::InterruptByteOffset);
                 case FrameOperand::AtStack: return at(Gpr::Rsp);
                 case FrameOperand::BelowPushes:
                     return at(Gpr::Rbp, -static_cast<int64_t>(pushedBytesOf(_values->pushed.size())));
@@ -2559,13 +2561,17 @@ namespace
             return std::to_underlying(chargesStep(_site) ? ConditionCode::Below : ConditionCode::Equal);
         }
 
-        /// @return The interrupt flag: at its flag operand's register (Poll), else at rax (PollStored).
+        /// @return The step word at its flag operand's register (Poll), or its interrupt byte at rax
+        /// (PollStored).
         [[nodiscard]] MachineOperand tableOperand(int32_t which) const noexcept
         {
-            ISOLINE_PRECONDITION(std::cmp_equal(which, std::to_underlying(PollOperand::FlagAddress)));
             if (pseudoOf(_emitter->function().instruction(_instruction).opcode) == Pseudo::Poll)
+            {
+                ISOLINE_PRECONDITION(std::cmp_equal(which, std::to_underlying(PollOperand::StepWord)));
                 return at(static_cast<Gpr>(registerOf(_operands[1]).number));
-            return at(Gpr::Rax);
+            }
+            ISOLINE_PRECONDITION(std::cmp_equal(which, std::to_underlying(PollOperand::InterruptByte)));
+            return at(Gpr::Rax, runtime::Interrupter::InterruptByteOffset);
         }
 
         /// Calls PollSlow of its words (the execution state, the instance context, its site) as callStubNow()
@@ -2940,7 +2946,8 @@ namespace
             auto const operand = static_cast<BulkOperand>(which);
             switch (operand)
             {
-                case BulkOperand::ScratchByte: return at(argument(0));
+                case BulkOperand::AtInterruptByte:
+                    return at(argument(0), runtime::Interrupter::InterruptByteOffset);
                 case BulkOperand::CountLessOne: return at(Gpr::Rax, -1);
                 case BulkOperand::DestinationEnd: return sumOf(Gpr::R10, Gpr::Rax);
                 case BulkOperand::SourceEnd: return sumOf(Gpr::R11, Gpr::Rax);

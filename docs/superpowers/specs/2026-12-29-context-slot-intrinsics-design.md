@@ -1,8 +1,8 @@
 # Component context slots, read and written inline
 
 Issue [#576](https://github.com/contour-terminal/isoline/issues/576). Status: approved by the owner, 2026-12-29.
-The first two steps of its order of work are built and measured (`docs/performance.md`, 2026-12-30); the third, the
-back-edge poll, is open.
+All three steps of its order of work are built and measured (`docs/performance.md`, 2026-12-30). The third, the back-edge
+poll, has [a design of its own](2026-12-30-back-edge-poll-design.md).
 
 "Owner" marks what the owner decided. "Our call" marks what the author filled in, which the owner may overturn.
 
@@ -194,6 +194,12 @@ How the result is judged (our call):
 - **The owner asked for the best performance possible** (2026-12-30). So the bars against Wasmtime stay, and the
   back-edge poll is worked on as well, in a pull request of its own, since it changes the code of every loop. The inline
   access reports the two bars until then and does not enforce them.
+- **With that poll the loops tie with Wasmtime's on arm64** (2026-12-30): 7 and 8 instructions in both engines, and the
+  same time. Two equal times differ by the measurement's spread either way, so the bars are now: no more instructions than
+  Wasmtime's, which `measure.py check` enforces, and at most Wasmtime's time plus the measured spread, which `measure.py
+  run` reports. On x86-64, get takes 8 instructions in both, and get and set 9 against Wasmtime's 7, so that bar is only
+  reported there ([why](2026-12-30-back-edge-poll-design.md#bars)). No CI job judges these two bars yet, as none fetches
+  Wasmtime for `check`, and no count is pinned.
 
 ## Order of work
 

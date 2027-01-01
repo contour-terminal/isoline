@@ -83,8 +83,8 @@ enum class PollImmediate : uint8_t
 /// An operand of a poll's table (machine::ExpansionSlot::TableOperand), made of its registers.
 enum class PollOperand : uint8_t
 {
-    FlagAddress, ///< The interrupt flag, [flag]: at its flag operand's register, or at rax a stored poll
-                 ///< loaded.
+    StepWord,      ///< The interrupter's step word, [flag]: at a Poll's flag operand's register.
+    InterruptByte, ///< The step word's interrupt byte, [rax + 7]: at the address a stored poll loaded.
 };
 
 /// A form of a frame's table (#541's L3, FrameRows.def), chosen by the function's frame.
@@ -108,10 +108,11 @@ enum class FrameImmediate : uint8_t
 /// An operand of a frame's table: a memory operand of its fixed registers.
 enum class FrameOperand : uint8_t
 {
-    AtScratch,   ///< [rax]: the interrupt flag the entry poll loaded, the page the probe touches.
-    AtStack,     ///< [rsp]: the new stack pointer, touched below the frame.
-    BelowPushes, ///< [rbp − pushed]: the pushes' bottom, which an allocation past INT32_MAX goes back to.
-    AtFrame,     ///< [rbp]: the frame link, which a tail call's leave makes rsp (#541's L5).
+    AtScratch,       ///< [rax]: the page the probe touches.
+    AtInterruptByte, ///< [rax + 7]: the interrupt byte of the step word whose address the entry poll loaded.
+    AtStack,         ///< [rsp]: the new stack pointer, touched below the frame.
+    BelowPushes,     ///< [rbp − pushed]: the pushes' bottom, which an allocation past INT32_MAX goes back to.
+    AtFrame,         ///< [rbp]: the frame link, which a tail call's leave makes rsp (#541's L5).
     /// [rbp − 8]: the context slot a landing pad reloads r14 from (contextSlot(), #541's L6).
     ContextSlot,
 };
@@ -207,7 +208,7 @@ enum class BulkImmediate : uint8_t
 /// its row (#541's L7).
 enum class BulkOperand : uint8_t
 {
-    ScratchByte,           ///< [scratch]: the interrupt flag's byte.
+    AtInterruptByte,       ///< [scratch + 7]: the step word's interrupt byte.
     CountLessOne,          ///< [rax - 1].
     DestinationEnd,        ///< [r10 + rax].
     SourceEnd,             ///< [r11 + rax].
@@ -375,7 +376,8 @@ namespace expansionRows
     inline constexpr auto PollSiteWord = tableImmediate(std::to_underlying(PollImmediate::Site));
     inline constexpr auto ExhaustedCondition =
         tableImmediate(std::to_underlying(PollImmediate::ExhaustedCondition));
-    inline constexpr auto FlagAddress = tableOperand(std::to_underlying(PollOperand::FlagAddress));
+    inline constexpr auto StepWord = tableOperand(std::to_underlying(PollOperand::StepWord));
+    inline constexpr auto InterruptByte = tableOperand(std::to_underlying(PollOperand::InterruptByte));
     inline constexpr auto Charges = machine::ExpansionFacts { machine::ExpansionFact::ChargesStep };
     inline constexpr auto StateRegister = role(machine::ExpansionRole::ExecutionState);
     inline constexpr auto ContextRegister = role(machine::ExpansionRole::InstanceContext);
@@ -430,7 +432,7 @@ namespace expansionRows
         return tableImmediate(std::to_underlying(which));
     }
 
-    inline constexpr auto ScratchByte = bulk(BulkOperand::ScratchByte);
+    inline constexpr auto BulkInterruptByte = bulk(BulkOperand::AtInterruptByte);
     inline constexpr auto CountLessOne = bulk(BulkOperand::CountLessOne);
     inline constexpr auto DestinationEnd = bulk(BulkOperand::DestinationEnd);
     inline constexpr auto SourceEnd = bulk(BulkOperand::SourceEnd);
@@ -483,6 +485,7 @@ namespace expansionRows
     inline constexpr auto ProbePage = tableImmediate(std::to_underlying(FrameImmediate::ProbePage));
     inline constexpr auto MostPops = tableImmediate(std::to_underlying(FrameImmediate::MostPops));
     inline constexpr auto AtScratch = tableOperand(std::to_underlying(FrameOperand::AtScratch));
+    inline constexpr auto AtInterruptByte = tableOperand(std::to_underlying(FrameOperand::AtInterruptByte));
     inline constexpr auto AtStack = tableOperand(std::to_underlying(FrameOperand::AtStack));
     inline constexpr auto BelowPushes = tableOperand(std::to_underlying(FrameOperand::BelowPushes));
     inline constexpr auto AtFrame = tableOperand(std::to_underlying(FrameOperand::AtFrame));

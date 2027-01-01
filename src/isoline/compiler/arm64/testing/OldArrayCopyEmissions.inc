@@ -1,3 +1,4 @@
+// Since #576 the interrupt is read at offset 7, its step word's last byte (runtime::Interrupter).
     { "copy i8",
       R"text(Entry #1 #1 #11
 OrrX vg0:d pg32:u pg15:u
@@ -54,7 +55,7 @@ LdrX vg34:d [pg28,-,s1,x0,f0,c-,8]
 SubsImmediateX pg32:d vg34:u #0 #0
 CsincW vg35:d pg32:u pg32:u #0
 LdrX vg36:d [pg28,-,s1,x0,f0,c-,0]
-LdrB vg37:d [vg36,-,s1,x0,f0,c-,0]
+LdrB vg37:d [vg36,-,s1,x0,f0,c-,7]
 SubsImmediateW pg32:d vg37:u #0 #0
 CsincW vg38:d pg32:u pg32:u #1
 AndW vg39:d vg28:u vg30:u
@@ -166,7 +167,7 @@ LdrX vg34:d [pg28,-,s1,x0,f0,c-,8]
 SubsImmediateX pg32:d vg34:u #0 #0
 CsincW vg35:d pg32:u pg32:u #0
 LdrX vg36:d [pg28,-,s1,x0,f0,c-,0]
-LdrB vg37:d [vg36,-,s1,x0,f0,c-,0]
+LdrB vg37:d [vg36,-,s1,x0,f0,c-,7]
 SubsImmediateW pg32:d vg37:u #0 #0
 CsincW vg38:d pg32:u pg32:u #1
 AndW vg39:d vg28:u vg30:u
@@ -278,7 +279,7 @@ LdrX vg34:d [pg28,-,s1,x0,f0,c-,8]
 SubsImmediateX pg32:d vg34:u #0 #0
 CsincW vg35:d pg32:u pg32:u #0
 LdrX vg36:d [pg28,-,s1,x0,f0,c-,0]
-LdrB vg37:d [vg36,-,s1,x0,f0,c-,0]
+LdrB vg37:d [vg36,-,s1,x0,f0,c-,7]
 SubsImmediateW pg32:d vg37:u #0 #0
 CsincW vg38:d pg32:u pg32:u #1
 AndW vg39:d vg28:u vg30:u
@@ -390,7 +391,7 @@ LdrX vg34:d [pg28,-,s1,x0,f0,c-,8]
 SubsImmediateX pg32:d vg34:u #0 #0
 CsincW vg35:d pg32:u pg32:u #0
 LdrX vg36:d [pg28,-,s1,x0,f0,c-,0]
-LdrB vg37:d [vg36,-,s1,x0,f0,c-,0]
+LdrB vg37:d [vg36,-,s1,x0,f0,c-,7]
 SubsImmediateW pg32:d vg37:u #0 #0
 CsincW vg38:d pg32:u pg32:u #1
 AndW vg39:d vg28:u vg30:u
@@ -502,7 +503,7 @@ LdrX vg34:d [pg28,-,s1,x0,f0,c-,8]
 SubsImmediateX pg32:d vg34:u #0 #0
 CsincW vg35:d pg32:u pg32:u #0
 LdrX vg36:d [pg28,-,s1,x0,f0,c-,0]
-LdrB vg37:d [vg36,-,s1,x0,f0,c-,0]
+LdrB vg37:d [vg36,-,s1,x0,f0,c-,7]
 SubsImmediateW pg32:d vg37:u #0 #0
 CsincW vg38:d pg32:u pg32:u #1
 AndW vg39:d vg28:u vg30:u
@@ -614,7 +615,7 @@ LdrX vg34:d [pg28,-,s1,x0,f0,c-,8]
 SubsImmediateX pg32:d vg34:u #0 #0
 CsincW vg35:d pg32:u pg32:u #0
 LdrX vg36:d [pg28,-,s1,x0,f0,c-,0]
-LdrB vg37:d [vg36,-,s1,x0,f0,c-,0]
+LdrB vg37:d [vg36,-,s1,x0,f0,c-,7]
 SubsImmediateW pg32:d vg37:u #0 #0
 CsincW vg38:d pg32:u pg32:u #1
 AndW vg39:d vg28:u vg30:u
@@ -726,7 +727,7 @@ LdrX vg34:d [pg28,-,s1,x0,f0,c-,8]
 SubsImmediateX pg32:d vg34:u #0 #0
 CsincW vg35:d pg32:u pg32:u #0
 LdrX vg36:d [pg28,-,s1,x0,f0,c-,0]
-LdrB vg37:d [vg36,-,s1,x0,f0,c-,0]
+LdrB vg37:d [vg36,-,s1,x0,f0,c-,7]
 SubsImmediateW pg32:d vg37:u #0 #0
 CsincW vg38:d pg32:u pg32:u #1
 AndW vg39:d vg28:u vg30:u
@@ -848,7 +849,7 @@ LdrX vg40:d [pg28,-,s1,x0,f0,c-,8]
 SubsImmediateX pg32:d vg40:u #0 #0
 CsincW vg41:d pg32:u pg32:u #0
 LdrX vg42:d [pg28,-,s1,x0,f0,c-,0]
-LdrB vg43:d [vg42,-,s1,x0,f0,c-,0]
+LdrB vg43:d [vg42,-,s1,x0,f0,c-,7]
 SubsImmediateW pg32:d vg43:u #0 #0
 CsincW vg44:d pg32:u pg32:u #1
 AndW vg45:d vg34:u vg36:u
@@ -971,7 +972,7 @@ LdrX vg34:d [pg28,-,s1,x0,f0,c-,8]
 SubsImmediateX pg32:d vg34:u #0 #0
 CsincW vg35:d pg32:u pg32:u #0
 LdrX vg36:d [pg28,-,s1,x0,f0,c-,0]
-LdrB vg37:d [vg36,-,s1,x0,f0,c-,0]
+LdrB vg37:d [vg36,-,s1,x0,f0,c-,7]
 SubsImmediateW pg32:d vg37:u #0 #0
 CsincW vg38:d pg32:u pg32:u #1
 AndW vg39:d vg28:u vg30:u
@@ -1073,7 +1074,7 @@ LdrX vg28:d [pg28,-,s1,x0,f0,c-,8]
 SubsImmediateX pg32:d vg28:u #0 #0
 CsincW vg29:d pg32:u pg32:u #0
 LdrX vg30:d [pg28,-,s1,x0,f0,c-,0]
-LdrB vg31:d [vg30,-,s1,x0,f0,c-,0]
+LdrB vg31:d [vg30,-,s1,x0,f0,c-,7]
 SubsImmediateW pg32:d vg31:u #0 #0
 CsincW vg32:d pg32:u pg32:u #1
 AndW vg33:d vg22:u vg24:u
@@ -1132,7 +1133,7 @@ LdrX vg84:d [pg28,-,s1,x0,f0,c-,8]
 SubsImmediateX pg32:d vg84:u #0 #0
 CsincW vg85:d pg32:u pg32:u #0
 LdrX vg86:d [pg28,-,s1,x0,f0,c-,0]
-LdrB vg87:d [vg86,-,s1,x0,f0,c-,0]
+LdrB vg87:d [vg86,-,s1,x0,f0,c-,7]
 SubsImmediateW pg32:d vg87:u #0 #0
 CsincW vg88:d pg32:u pg32:u #1
 AndW vg89:d vg78:u vg80:u
@@ -1271,7 +1272,7 @@ LdrX vg34:d [pg28,-,s1,x0,f0,c-,8]
 SubsImmediateX pg32:d vg34:u #0 #0
 CsincW vg35:d pg32:u pg32:u #0
 LdrX vg36:d [pg28,-,s1,x0,f0,c-,0]
-LdrB vg37:d [vg36,-,s1,x0,f0,c-,0]
+LdrB vg37:d [vg36,-,s1,x0,f0,c-,7]
 SubsImmediateW pg32:d vg37:u #0 #0
 CsincW vg38:d pg32:u pg32:u #1
 AndW vg39:d vg28:u vg30:u

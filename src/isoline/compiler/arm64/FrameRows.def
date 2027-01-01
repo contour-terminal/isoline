@@ -92,7 +92,7 @@ ISOLINE_ARM64_FRAME_SEQUENCE(Prologue,
         branchToFunction(form(Mnemonic::B), { functionLabel(FunctionLabel::Resume) }),
     endDefer(),
     when(EntryPolls, instruction(form(Mnemonic::LdrX), { PollFlag, stateAddress(StateField::InterruptFlag) }, ExpansionAccess::Memory)),
-    when(EntryPolls, instruction(form(Mnemonic::LdrB), { PollFlag, AtScratch }, ExpansionAccess::Memory)),
+    when(EntryPolls, instruction(form(Mnemonic::LdrB), { PollFlag, AtInterruptByte }, ExpansionAccess::Memory)),
     when(EntryPolls, branchTo(form(Mnemonic::CbnzW), { PollFlag, label() }, Slow)),
     when(EntryPolls, instruction(form(Mnemonic::LdrX), { EntryCountdownRegister, stateAddress(StateField::StepsLeft) }, ExpansionAccess::Memory)),
     when(EntryPolls, branchTo(form(Mnemonic::CbzX), { EntryCountdownRegister, label() }, Slow)),
@@ -254,7 +254,7 @@ ISOLINE_ARM64_FRAME_SEQUENCE(TailEntryFlag,
 #define ISOLINE_ARM64_TO_SLOW(Condition) \
     branchTo(form(Mnemonic::BCond), { conditionOf(ConditionCode::Condition), label() }, EntryAlone)
 ISOLINE_ARM64_FRAME_SEQUENCE(TailEntryTests,
-    ISOLINE_ARM64_FUSED(instruction(form(Mnemonic::LdrB), { AddressScratch, AtScratch }, ExpansionAccess::Memory)),
+    ISOLINE_ARM64_FUSED(instruction(form(Mnemonic::LdrB), { AddressScratch, AtInterruptByte }, ExpansionAccess::Memory)),
     ISOLINE_ARM64_FUSED(branchTo(form(Mnemonic::CbnzW), { AddressScratch, label() }, EntryAlone)),
     ISOLINE_ARM64_FUSED(branchTo(form(Mnemonic::CbzX), { TailStepsLeft, label() }, EntryAlone)))
 ISOLINE_ARM64_FRAME_SEQUENCE(TailEntryTaken,

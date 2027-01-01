@@ -1,3 +1,4 @@
+// Since #576 the interrupt is read at offset 7, its step word's last byte (runtime::Interrupter).
     { "clamp64 on 0",
       R"text(B0:
   entry #1 #2 #4
@@ -964,7 +965,7 @@ B1:
   Setcc8R #3 v17:def
   Movzx32R8 v18:def v17:use
   Mov64RM v19:def [p0.15+-*1+0 x0 f0 m0 c-]
-  Movzx32M8 v20:def [v19+-*1+0 x0 f0 m0 c-]
+  Movzx32M8 v20:def [v19+-*1+7 x0 f0 m0 c-]
   Test32RR v20:use v20:use
   Setcc8R #4 v21:def
   Movzx32R8 v22:def v21:use
@@ -1113,7 +1114,7 @@ B1:
   Setcc8R #3 v17:def
   Movzx32R8 v18:def v17:use
   Mov64RM v19:def [p0.15+-*1+0 x0 f0 m0 c-]
-  Movzx32M8 v20:def [v19+-*1+0 x0 f0 m0 c-]
+  Movzx32M8 v20:def [v19+-*1+7 x0 f0 m0 c-]
   Test32RR v20:use v20:use
   Setcc8R #4 v21:def
   Movzx32R8 v22:def v21:use
@@ -1258,7 +1259,7 @@ B1:
   Setcc8R #3 v16:def
   Movzx32R8 v17:def v16:use
   Mov64RM v18:def [p0.15+-*1+0 x0 f0 m0 c-]
-  Movzx32M8 v19:def [v18+-*1+0 x0 f0 m0 c-]
+  Movzx32M8 v19:def [v18+-*1+7 x0 f0 m0 c-]
   Test32RR v19:use v19:use
   Setcc8R #4 v20:def
   Movzx32R8 v21:def v20:use
@@ -1406,7 +1407,7 @@ B1:
   Setcc8R #3 v17:def
   Movzx32R8 v18:def v17:use
   Mov64RM v19:def [p0.15+-*1+0 x0 f0 m0 c-]
-  Movzx32M8 v20:def [v19+-*1+0 x0 f0 m0 c-]
+  Movzx32M8 v20:def [v19+-*1+7 x0 f0 m0 c-]
   Test32RR v20:use v20:use
   Setcc8R #4 v21:def
   Movzx32R8 v22:def v21:use
@@ -1555,7 +1556,7 @@ B1:
   Setcc8R #3 v17:def
   Movzx32R8 v18:def v17:use
   Mov64RM v19:def [p0.15+-*1+0 x0 f0 m0 c-]
-  Movzx32M8 v20:def [v19+-*1+0 x0 f0 m0 c-]
+  Movzx32M8 v20:def [v19+-*1+7 x0 f0 m0 c-]
   Test32RR v20:use v20:use
   Setcc8R #4 v21:def
   Movzx32R8 v22:def v21:use
@@ -1706,7 +1707,7 @@ B1:
   Setcc8R #3 v17:def
   Movzx32R8 v18:def v17:use
   Mov64RM v19:def [p0.15+-*1+0 x0 f0 m0 c-]
-  Movzx32M8 v20:def [v19+-*1+0 x0 f0 m0 c-]
+  Movzx32M8 v20:def [v19+-*1+7 x0 f0 m0 c-]
   Test32RR v20:use v20:use
   Setcc8R #4 v21:def
   Movzx32R8 v22:def v21:use

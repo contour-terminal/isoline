@@ -373,8 +373,8 @@ constexpr auto AtomicRows = std::to_array<arm64::SelectionRowId>({
 /// The polls of some encoded code, and how many of them charge a step.
 struct PollCounts
 {
-    std::size_t polls = 0;   ///< The poll fast paths: ldr, ldrb, cbnz, then the countdown's cbz.
-    std::size_t charged = 0; ///< Those whose cbz is followed by its countdown's sub #1.
+    std::size_t polls = 0;   ///< The poll fast paths, of a countdown in a register or stored.
+    std::size_t charged = 0; ///< Those that take a step from their countdown.
 };
 
 /// The polls of @p words (the fast paths of the polls' rows of ExpansionRows.def), their countdown in a
@@ -384,21 +384,29 @@ struct PollCounts
     auto const isAt = [&](std::size_t index, Mnemonic mnemonic) {
         return index < words.size() && arm64::mnemonicOfWord(words[index]) == mnemonic;
     };
+    constexpr auto Zero = uint32_t { 31 };
     auto counts = PollCounts {};
     for (auto const index: std::views::iota(std::size_t { 2 }, words.size()))
     {
-        if (!isAt(index - 2, Mnemonic::LdrX) || !isAt(index - 1, Mnemonic::LdrB)
-            || !isAt(index, Mnemonic::CbnzW))
+        if (!isAt(index - 2, Mnemonic::LdrX))
             continue;
-        // The countdown in a register, tested right after; or stored, loaded first.
-        auto const test = isAt(index + 1, Mnemonic::CbzX) ? index + 1 : index + 2;
-        if (!isAt(test, Mnemonic::CbzX))
+        // The countdown in a register: the step word subtracted from it, into xzr where nothing is charged,
+        // b.ls.
+        if (isAt(index - 1, Mnemonic::SubsX) && isAt(index, Mnemonic::BCond)
+            && (words[index] & 0xFU) == std::to_underlying(arm64::ConditionCode::LowerOrSame))
+        {
+            ++counts.polls;
+            counts.charged += (words[index - 1] & 0x1FU) != Zero ? 1 : 0;
+        }
+        // Stored: the interrupt byte tested, then the countdown loaded, tested and decremented.
+        if (!isAt(index - 1, Mnemonic::LdrB) || !isAt(index, Mnemonic::CbnzW)
+            || !isAt(index + 2, Mnemonic::CbzX))
             continue;
         ++counts.polls;
-        auto const countdown = words[test] & 0x1F;
-        auto const decrement = test + 1;
-        if (isAt(decrement, Mnemonic::SubImmediateX) && (words[decrement] & 0x1F) == countdown
-            && ((words[decrement] >> 5) & 0x1F) == countdown && ((words[decrement] >> 10) & 0xFFF) == 1)
+        auto const countdown = words[index + 2] & 0x1FU;
+        auto const decrement = index + 3;
+        if (isAt(decrement, Mnemonic::SubImmediateX) && (words[decrement] & 0x1FU) == countdown
+            && ((words[decrement] >> 5) & 0x1FU) == countdown && ((words[decrement] >> 10) & 0xFFFU) == 1)
             ++counts.charged;
     }
     return counts;
@@ -698,7 +706,9 @@ TEST_CASE("Arm64Atomics.loopsEndInTheirOwnBranch")
 {
     // A loop's latch lies before its header (machine::latchesBeforeHeaders()): the counter's cbnz is the back
     // edge, so no b jumps back within the body but the latches a case keeps (LoopCase::backwardJumps; one
-    // jumps forward into the loop, once per entry), and no conditional branch is followed by a b. Out-of-line
+    // jumps forward into the loop, once per entry), and no conditional branch is followed by a b, but for a
+    // poll's b.ls where the poll is a kept latch's last work: its slow path comes back to that b, so the two
+    // are no branch and its inverse (docs/superpowers/specs/2026-12-30-back-edge-poll-design.md). Out-of-line
     // paths after the body's ret return by a b of their own and are not the loop's.
     auto const config = isoline::execution::testing::configFor(Architecture::Arm64,
                                                                isoline::runtime::ExecutionMode::Production,
@@ -724,6 +734,12 @@ TEST_CASE("Arm64Atomics.loopsEndInTheirOwnBranch")
         auto const isConditional = [](uint32_t word) {
             return (word & 0x7E00'0000U) == 0x3400'0000U || (word & 0xFF00'0010U) == 0x5400'0000U;
         };
+        auto const isPollBranch = [&](std::size_t index) { // subs xN, xN, x16, then b.ls
+            auto const subtraction = index == 0 ? 0U : wordAt(4 * (index - 1));
+            return (wordAt(4 * index) & 0xFF00'001FU) == 0x5400'0009U
+                   && (subtraction & 0xFFFF'FC00U) == 0xEB10'0000U
+                   && (subtraction & 0x1FU) == ((subtraction >> 5) & 0x1FU);
+        };
         auto const isRet = [](uint32_t word) {
             return word == 0xD65F'03C0U || word == 0xD65F'0BFFU;
         };
@@ -736,7 +752,7 @@ TEST_CASE("Arm64Atomics.loopsEndInTheirOwnBranch")
                 break;
             if (isB(word) && (word & 0x0200'0000U) != 0)
                 ++backwardBs;
-            if (index != 0 && isB(word) && isConditional(wordAt(4 * (index - 1))))
+            if (index != 0 && isB(word) && isConditional(wordAt(4 * (index - 1))) && !isPollBranch(index - 1))
                 ++conditionalThenB;
         }
         CHECK(backwardBs == row.backwardJumps);
@@ -746,8 +762,8 @@ TEST_CASE("Arm64Atomics.loopsEndInTheirOwnBranch")
 
 TEST_CASE("Arm64Atomics.backEdgePollsLoadTheFlagOnce")
 {
-    // A loop's back-edge poll tests the interrupt flag at an address a register holds
-    // (Operation::InterruptFlagAddress): ldrb w16, [xN], N not x16. A loop that calls nothing leaves the
+    // A loop's back-edge poll loads the step word at an address a register holds
+    // (Operation::InterruptFlagAddress): ldr x16, [xN], N not x16. A loop that calls nothing leaves the
     // address with its constants (HoistLoopConstants), so no ldr from the execution state's flag field stays
     // between its header and its back edge; a loop around a call hoists nothing, and loads it where it polls.
     // In Production code that call covers the back edge, which tests no flag at all (#42 item 1).
@@ -757,7 +773,7 @@ TEST_CASE("Arm64Atomics.backEdgePollsLoadTheFlagOnce")
         std::string_view name;
         ExecutionMode mode;       ///< The compile's mode.
         std::size_t addressLoads; ///< ldr xN, [x28, #InterruptFlag] within the loop.
-        std::size_t flagLoads;    ///< ldrb w16, [xN] within the loop.
+        std::size_t flagLoads;    ///< ldr x16, [xN] within the loop.
     };
     auto const cases = isoline::execution::testing::loops::loopCases();
     constexpr auto FlagWord =
@@ -807,8 +823,8 @@ TEST_CASE("Arm64Atomics.backEdgePollsLoadTheFlagOnce")
             return (word & 0xFFC0'03E0U) == (0xF940'0000U | (28U << 5))
                    && ((word >> 10) & 0xFFFU) == FlagWord;
         };
-        auto const isFlagLoad = [](uint32_t word) { // ldrb w16, [xN], N not x16
-            return (word & 0xFFFF'FC1FU) == 0x3940'0010U && ((word >> 5) & 0x1FU) != 16;
+        auto const isFlagLoad = [](uint32_t word) { // ldr x16, [xN], N not x16
+            return (word & 0xFFFF'FC1FU) == 0xF940'0010U && ((word >> 5) & 0x1FU) != 16;
         };
         auto const addressLoads = static_cast<std::size_t>(std::ranges::count_if(body, isAddressLoad));
         auto const flagLoads = static_cast<std::size_t>(std::ranges::count_if(body, isFlagLoad));
@@ -996,10 +1012,9 @@ TEST_CASE("Arm64Atomics.llscLoopIsOnePseudo")
 TEST_CASE("Arm64Atomics.atomicPollChargesNoStep")
 {
     // The Atomic poll, emitted for a store with a poll observer, charges nothing (PollSiteTable's charge
-    // column): it checks the interrupt and still tests the countdown (cbz to the slow path, the only route by
-    // which an observed store's lease of 0 reaches the observer), but never decrements it. Against the same
-    // function compiled without it, it adds one poll (ldr, ldrb, cbnz, then the countdown's cbz) and no
-    // charged one (cbz followed by its countdown's sub #1).
+    // column): it checks the interrupt and still tests the countdown (b.ls to the slow path, the only route
+    // by which an observed store's lease of 0 reaches the observer), but never decrements it. Against the
+    // same function compiled without it, it adds one poll (ldr, subs into xzr, b.ls) and no charged one.
     // Executed on an arm64 host: Contract.atomicPollReachesTheObserverChargingNoStep.
     auto const bytes = arm64::testing::bytesOf(R"((module (memory 1 1 shared)
   (func (param i32) (result i32) (i32.atomic.load (local.get 0)))))");

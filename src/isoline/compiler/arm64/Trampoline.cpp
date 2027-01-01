@@ -285,7 +285,8 @@ namespace
             {
                 case FrameOperand::PushRecord: return at(GeneralRegister::StackPointer, -_frameBytes);
                 case FrameOperand::PushedRecord: return at(GeneralRegister::StackPointer, _frameBytes);
-                case FrameOperand::AtScratch: return at(FirstScratch);
+                case FrameOperand::AtInterruptByte:
+                    return at(FirstScratch, runtime::Interrupter::InterruptByteOffset);
                 default: return _body.tableOperand(which);
             }
         }

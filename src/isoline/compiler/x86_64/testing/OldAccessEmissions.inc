@@ -1,3 +1,4 @@
+// Since #576 the interrupt is read at offset 7, its step word's last byte (runtime::Interrupter).
     { "loads on",
       R"text(B0:
   entry #1 #2 #3
@@ -4678,7 +4679,7 @@ B1:
   Setcc8R #5 v32:def
   Movzx32R8 v33:def v32:use
   Mov64RM v34:def [p0.15+-*1+0 x0 f0 m0 c-]
-  Movzx32M8 v35:def [v34+-*1+0 x0 f0 m0 c-]
+  Movzx32M8 v35:def [v34+-*1+7 x0 f0 m0 c-]
   Test32RR v35:use v35:use
   Setcc8R #4 v36:def
   Movzx32R8 v37:def v36:use
@@ -4743,7 +4744,7 @@ B2:
   Setcc8R #5 v82:def
   Movzx32R8 v83:def v82:use
   Mov64RM v84:def [p0.15+-*1+0 x0 f0 m0 c-]
-  Movzx32M8 v85:def [v84+-*1+0 x0 f0 m0 c-]
+  Movzx32M8 v85:def [v84+-*1+7 x0 f0 m0 c-]
   Test32RR v85:use v85:use
   Setcc8R #4 v86:def
   Movzx32R8 v87:def v86:use
@@ -4908,7 +4909,7 @@ B1:
   Setcc8R #5 v32:def
   Movzx32R8 v33:def v32:use
   Mov64RM v34:def [p0.15+-*1+0 x0 f0 m0 c-]
-  Movzx32M8 v35:def [v34+-*1+0 x0 f0 m0 c-]
+  Movzx32M8 v35:def [v34+-*1+7 x0 f0 m0 c-]
   Test32RR v35:use v35:use
   Setcc8R #4 v36:def
   Movzx32R8 v37:def v36:use
@@ -4973,7 +4974,7 @@ B2:
   Setcc8R #5 v82:def
   Movzx32R8 v83:def v82:use
   Mov64RM v84:def [p0.15+-*1+0 x0 f0 m0 c-]
-  Movzx32M8 v85:def [v84+-*1+0 x0 f0 m0 c-]
+  Movzx32M8 v85:def [v84+-*1+7 x0 f0 m0 c-]
   Test32RR v85:use v85:use
   Setcc8R #4 v86:def
   Movzx32R8 v87:def v86:use
@@ -5184,7 +5185,7 @@ B1:
   Setcc8R #3 v9:def
   Movzx32R8 v10:def v9:use
   Mov64RM v11:def [p0.15+-*1+0 x0 f0 m0 c-]
-  Movzx32M8 v12:def [v11+-*1+0 x0 f0 m0 c-]
+  Movzx32M8 v12:def [v11+-*1+7 x0 f0 m0 c-]
   Test32RR v12:use v12:use
   Setcc8R #4 v13:def
   Movzx32R8 v14:def v13:use
@@ -5250,7 +5251,7 @@ B4:
   Setcc8R #3 v42:def
   Movzx32R8 v43:def v42:use
   Mov64RM v44:def [p0.15+-*1+0 x0 f0 m0 c-]
-  Movzx32M8 v45:def [v44+-*1+0 x0 f0 m0 c-]
+  Movzx32M8 v45:def [v44+-*1+7 x0 f0 m0 c-]
   Test32RR v45:use v45:use
   Setcc8R #4 v46:def
   Movzx32R8 v47:def v46:use
@@ -5307,7 +5308,7 @@ B7:
   Setcc8R #3 v74:def
   Movzx32R8 v75:def v74:use
   Mov64RM v76:def [p0.15+-*1+0 x0 f0 m0 c-]
-  Movzx32M8 v77:def [v76+-*1+0 x0 f0 m0 c-]
+  Movzx32M8 v77:def [v76+-*1+7 x0 f0 m0 c-]
   Test32RR v77:use v77:use
   Setcc8R #4 v78:def
   Movzx32R8 v79:def v78:use
@@ -5379,7 +5380,7 @@ B10:
   Setcc8R #3 v114:def
   Movzx32R8 v115:def v114:use
   Mov64RM v116:def [p0.15+-*1+0 x0 f0 m0 c-]
-  Movzx32M8 v117:def [v116+-*1+0 x0 f0 m0 c-]
+  Movzx32M8 v117:def [v116+-*1+7 x0 f0 m0 c-]
   Test32RR v117:use v117:use
   Setcc8R #4 v118:def
   Movzx32R8 v119:def v118:use
@@ -5486,7 +5487,7 @@ B16:
   Setcc8R #3 v167:def
   Movzx32R8 v168:def v167:use
   Mov64RM v169:def [p0.15+-*1+0 x0 f0 m0 c-]
-  Movzx32M8 v170:def [v169+-*1+0 x0 f0 m0 c-]
+  Movzx32M8 v170:def [v169+-*1+7 x0 f0 m0 c-]
   Test32RR v170:use v170:use
   Setcc8R #4 v171:def
   Movzx32R8 v172:def v171:use
@@ -5551,7 +5552,7 @@ B19:
   Setcc8R #3 v201:def
   Movzx32R8 v202:def v201:use
   Mov64RM v203:def [p0.15+-*1+0 x0 f0 m0 c-]
-  Movzx32M8 v204:def [v203+-*1+0 x0 f0 m0 c-]
+  Movzx32M8 v204:def [v203+-*1+7 x0 f0 m0 c-]
   Test32RR v204:use v204:use
   Setcc8R #4 v205:def
   Movzx32R8 v206:def v205:use
@@ -5651,7 +5652,7 @@ B22:
   Setcc8R #3 v248:def
   Movzx32R8 v249:def v248:use
   Mov64RM v250:def [p0.15+-*1+0 x0 f0 m0 c-]
-  Movzx32M8 v251:def [v250+-*1+0 x0 f0 m0 c-]
+  Movzx32M8 v251:def [v250+-*1+7 x0 f0 m0 c-]
   Test32RR v251:use v251:use
   Setcc8R #4 v252:def
   Movzx32R8 v253:def v252:use
@@ -5722,7 +5723,7 @@ B1:
   Setcc8R #3 v9:def
   Movzx32R8 v10:def v9:use
   Mov64RM v11:def [p0.15+-*1+0 x0 f0 m0 c-]
-  Movzx32M8 v12:def [v11+-*1+0 x0 f0 m0 c-]
+  Movzx32M8 v12:def [v11+-*1+7 x0 f0 m0 c-]
   Test32RR v12:use v12:use
   Setcc8R #4 v13:def
   Movzx32R8 v14:def v13:use
@@ -5788,7 +5789,7 @@ B4:
   Setcc8R #3 v42:def
   Movzx32R8 v43:def v42:use
   Mov64RM v44:def [p0.15+-*1+0 x0 f0 m0 c-]
-  Movzx32M8 v45:def [v44+-*1+0 x0 f0 m0 c-]
+  Movzx32M8 v45:def [v44+-*1+7 x0 f0 m0 c-]
   Test32RR v45:use v45:use
   Setcc8R #4 v46:def
   Movzx32R8 v47:def v46:use
@@ -5845,7 +5846,7 @@ B7:
   Setcc8R #3 v74:def
   Movzx32R8 v75:def v74:use
   Mov64RM v76:def [p0.15+-*1+0 x0 f0 m0 c-]
-  Movzx32M8 v77:def [v76+-*1+0 x0 f0 m0 c-]
+  Movzx32M8 v77:def [v76+-*1+7 x0 f0 m0 c-]
   Test32RR v77:use v77:use
   Setcc8R #4 v78:def
   Movzx32R8 v79:def v78:use
@@ -5917,7 +5918,7 @@ B10:
   Setcc8R #3 v114:def
   Movzx32R8 v115:def v114:use
   Mov64RM v116:def [p0.15+-*1+0 x0 f0 m0 c-]
-  Movzx32M8 v117:def [v116+-*1+0 x0 f0 m0 c-]
+  Movzx32M8 v117:def [v116+-*1+7 x0 f0 m0 c-]
   Test32RR v117:use v117:use
   Setcc8R #4 v118:def
   Movzx32R8 v119:def v118:use
@@ -6024,7 +6025,7 @@ B16:
   Setcc8R #3 v167:def
   Movzx32R8 v168:def v167:use
   Mov64RM v169:def [p0.15+-*1+0 x0 f0 m0 c-]
-  Movzx32M8 v170:def [v169+-*1+0 x0 f0 m0 c-]
+  Movzx32M8 v170:def [v169+-*1+7 x0 f0 m0 c-]
   Test32RR v170:use v170:use
   Setcc8R #4 v171:def
   Movzx32R8 v172:def v171:use
@@ -6089,7 +6090,7 @@ B19:
   Setcc8R #3 v201:def
   Movzx32R8 v202:def v201:use
   Mov64RM v203:def [p0.15+-*1+0 x0 f0 m0 c-]
-  Movzx32M8 v204:def [v203+-*1+0 x0 f0 m0 c-]
+  Movzx32M8 v204:def [v203+-*1+7 x0 f0 m0 c-]
   Test32RR v204:use v204:use
   Setcc8R #4 v205:def
   Movzx32R8 v206:def v205:use
@@ -6189,7 +6190,7 @@ B22:
   Setcc8R #3 v248:def
   Movzx32R8 v249:def v248:use
   Mov64RM v250:def [p0.15+-*1+0 x0 f0 m0 c-]
-  Movzx32M8 v251:def [v250+-*1+0 x0 f0 m0 c-]
+  Movzx32M8 v251:def [v250+-*1+7 x0 f0 m0 c-]
   Test32RR v251:use v251:use
   Setcc8R #4 v252:def
   Movzx32R8 v253:def v252:use
@@ -6260,7 +6261,7 @@ B1:
   Setcc8R #3 v9:def
   Movzx32R8 v10:def v9:use
   Mov64RM v11:def [p0.15+-*1+0 x0 f0 m0 c-]
-  Movzx32M8 v12:def [v11+-*1+0 x0 f0 m0 c-]
+  Movzx32M8 v12:def [v11+-*1+7 x0 f0 m0 c-]
   Test32RR v12:use v12:use
   Setcc8R #4 v13:def
   Movzx32R8 v14:def v13:use
@@ -6326,7 +6327,7 @@ B4:
   Setcc8R #3 v42:def
   Movzx32R8 v43:def v42:use
   Mov64RM v44:def [p0.15+-*1+0 x0 f0 m0 c-]
-  Movzx32M8 v45:def [v44+-*1+0 x0 f0 m0 c-]
+  Movzx32M8 v45:def [v44+-*1+7 x0 f0 m0 c-]
   Test32RR v45:use v45:use
   Setcc8R #4 v46:def
   Movzx32R8 v47:def v46:use
@@ -6383,7 +6384,7 @@ B7:
   Setcc8R #3 v74:def
   Movzx32R8 v75:def v74:use
   Mov64RM v76:def [p0.15+-*1+0 x0 f0 m0 c-]
-  Movzx32M8 v77:def [v76+-*1+0 x0 f0 m0 c-]
+  Movzx32M8 v77:def [v76+-*1+7 x0 f0 m0 c-]
   Test32RR v77:use v77:use
   Setcc8R #4 v78:def
   Movzx32R8 v79:def v78:use
@@ -6455,7 +6456,7 @@ B10:
   Setcc8R #3 v114:def
   Movzx32R8 v115:def v114:use
   Mov64RM v116:def [p0.15+-*1+0 x0 f0 m0 c-]
-  Movzx32M8 v117:def [v116+-*1+0 x0 f0 m0 c-]
+  Movzx32M8 v117:def [v116+-*1+7 x0 f0 m0 c-]
   Test32RR v117:use v117:use
   Setcc8R #4 v118:def
   Movzx32R8 v119:def v118:use
@@ -6562,7 +6563,7 @@ B16:
   Setcc8R #3 v167:def
   Movzx32R8 v168:def v167:use
   Mov64RM v169:def [p0.15+-*1+0 x0 f0 m0 c-]
-  Movzx32M8 v170:def [v169+-*1+0 x0 f0 m0 c-]
+  Movzx32M8 v170:def [v169+-*1+7 x0 f0 m0 c-]
   Test32RR v170:use v170:use
   Setcc8R #4 v171:def
   Movzx32R8 v172:def v171:use
@@ -6627,7 +6628,7 @@ B19:
   Setcc8R #3 v201:def
   Movzx32R8 v202:def v201:use
   Mov64RM v203:def [p0.15+-*1+0 x0 f0 m0 c-]
-  Movzx32M8 v204:def [v203+-*1+0 x0 f0 m0 c-]
+  Movzx32M8 v204:def [v203+-*1+7 x0 f0 m0 c-]
   Test32RR v204:use v204:use
   Setcc8R #4 v205:def
   Movzx32R8 v206:def v205:use
@@ -6727,7 +6728,7 @@ B22:
   Setcc8R #3 v248:def
   Movzx32R8 v249:def v248:use
   Mov64RM v250:def [p0.15+-*1+0 x0 f0 m0 c-]
-  Movzx32M8 v251:def [v250+-*1+0 x0 f0 m0 c-]
+  Movzx32M8 v251:def [v250+-*1+7 x0 f0 m0 c-]
   Test32RR v251:use v251:use
   Setcc8R #4 v252:def
   Movzx32R8 v253:def v252:use
@@ -6798,7 +6799,7 @@ B1:
   Setcc8R #3 v9:def
   Movzx32R8 v10:def v9:use
   Mov64RM v11:def [p0.15+-*1+0 x0 f0 m0 c-]
-  Movzx32M8 v12:def [v11+-*1+0 x0 f0 m0 c-]
+  Movzx32M8 v12:def [v11+-*1+7 x0 f0 m0 c-]
   Test32RR v12:use v12:use
   Setcc8R #4 v13:def
   Movzx32R8 v14:def v13:use
@@ -6864,7 +6865,7 @@ B4:
   Setcc8R #3 v42:def
   Movzx32R8 v43:def v42:use
   Mov64RM v44:def [p0.15+-*1+0 x0 f0 m0 c-]
-  Movzx32M8 v45:def [v44+-*1+0 x0 f0 m0 c-]
+  Movzx32M8 v45:def [v44+-*1+7 x0 f0 m0 c-]
   Test32RR v45:use v45:use
   Setcc8R #4 v46:def
   Movzx32R8 v47:def v46:use
@@ -6921,7 +6922,7 @@ B7:
   Setcc8R #3 v74:def
   Movzx32R8 v75:def v74:use
   Mov64RM v76:def [p0.15+-*1+0 x0 f0 m0 c-]
-  Movzx32M8 v77:def [v76+-*1+0 x0 f0 m0 c-]
+  Movzx32M8 v77:def [v76+-*1+7 x0 f0 m0 c-]
   Test32RR v77:use v77:use
   Setcc8R #4 v78:def
   Movzx32R8 v79:def v78:use
@@ -6993,7 +6994,7 @@ B10:
   Setcc8R #3 v114:def
   Movzx32R8 v115:def v114:use
   Mov64RM v116:def [p0.15+-*1+0 x0 f0 m0 c-]
-  Movzx32M8 v117:def [v116+-*1+0 x0 f0 m0 c-]
+  Movzx32M8 v117:def [v116+-*1+7 x0 f0 m0 c-]
   Test32RR v117:use v117:use
   Setcc8R #4 v118:def
   Movzx32R8 v119:def v118:use
@@ -7100,7 +7101,7 @@ B16:
   Setcc8R #3 v167:def
   Movzx32R8 v168:def v167:use
   Mov64RM v169:def [p0.15+-*1+0 x0 f0 m0 c-]
-  Movzx32M8 v170:def [v169+-*1+0 x0 f0 m0 c-]
+  Movzx32M8 v170:def [v169+-*1+7 x0 f0 m0 c-]
   Test32RR v170:use v170:use
   Setcc8R #4 v171:def
   Movzx32R8 v172:def v171:use
@@ -7165,7 +7166,7 @@ B19:
   Setcc8R #3 v201:def
   Movzx32R8 v202:def v201:use
   Mov64RM v203:def [p0.15+-*1+0 x0 f0 m0 c-]
-  Movzx32M8 v204:def [v203+-*1+0 x0 f0 m0 c-]
+  Movzx32M8 v204:def [v203+-*1+7 x0 f0 m0 c-]
   Test32RR v204:use v204:use
   Setcc8R #4 v205:def
   Movzx32R8 v206:def v205:use
@@ -7265,7 +7266,7 @@ B22:
   Setcc8R #3 v248:def
   Movzx32R8 v249:def v248:use
   Mov64RM v250:def [p0.15+-*1+0 x0 f0 m0 c-]
-  Movzx32M8 v251:def [v250+-*1+0 x0 f0 m0 c-]
+  Movzx32M8 v251:def [v250+-*1+7 x0 f0 m0 c-]
   Test32RR v251:use v251:use
   Setcc8R #4 v252:def
   Movzx32R8 v253:def v252:use
@@ -7336,7 +7337,7 @@ B1:
   Setcc8R #3 v9:def
   Movzx32R8 v10:def v9:use
   Mov64RM v11:def [p0.15+-*1+0 x0 f0 m0 c-]
-  Movzx32M8 v12:def [v11+-*1+0 x0 f0 m0 c-]
+  Movzx32M8 v12:def [v11+-*1+7 x0 f0 m0 c-]
   Test32RR v12:use v12:use
   Setcc8R #4 v13:def
   Movzx32R8 v14:def v13:use
@@ -7407,7 +7408,7 @@ B4:
   Setcc8R #3 v43:def
   Movzx32R8 v44:def v43:use
   Mov64RM v45:def [p0.15+-*1+0 x0 f0 m0 c-]
-  Movzx32M8 v46:def [v45+-*1+0 x0 f0 m0 c-]
+  Movzx32M8 v46:def [v45+-*1+7 x0 f0 m0 c-]
   Test32RR v46:use v46:use
   Setcc8R #4 v47:def
   Movzx32R8 v48:def v47:use
@@ -7469,7 +7470,7 @@ B7:
   Setcc8R #3 v76:def
   Movzx32R8 v77:def v76:use
   Mov64RM v78:def [p0.15+-*1+0 x0 f0 m0 c-]
-  Movzx32M8 v79:def [v78+-*1+0 x0 f0 m0 c-]
+  Movzx32M8 v79:def [v78+-*1+7 x0 f0 m0 c-]
   Test32RR v79:use v79:use
   Setcc8R #4 v80:def
   Movzx32R8 v81:def v80:use
@@ -7546,7 +7547,7 @@ B10:
   Setcc8R #3 v117:def
   Movzx32R8 v118:def v117:use
   Mov64RM v119:def [p0.15+-*1+0 x0 f0 m0 c-]
-  Movzx32M8 v120:def [v119+-*1+0 x0 f0 m0 c-]
+  Movzx32M8 v120:def [v119+-*1+7 x0 f0 m0 c-]
   Test32RR v120:use v120:use
   Setcc8R #4 v121:def
   Movzx32R8 v122:def v121:use
@@ -7658,7 +7659,7 @@ B16:
   Setcc8R #3 v171:def
   Movzx32R8 v172:def v171:use
   Mov64RM v173:def [p0.15+-*1+0 x0 f0 m0 c-]
-  Movzx32M8 v174:def [v173+-*1+0 x0 f0 m0 c-]
+  Movzx32M8 v174:def [v173+-*1+7 x0 f0 m0 c-]
   Test32RR v174:use v174:use
   Setcc8R #4 v175:def
   Movzx32R8 v176:def v175:use
@@ -7728,7 +7729,7 @@ B19:
   Setcc8R #3 v206:def
   Movzx32R8 v207:def v206:use
   Mov64RM v208:def [p0.15+-*1+0 x0 f0 m0 c-]
-  Movzx32M8 v209:def [v208+-*1+0 x0 f0 m0 c-]
+  Movzx32M8 v209:def [v208+-*1+7 x0 f0 m0 c-]
   Test32RR v209:use v209:use
   Setcc8R #4 v210:def
   Movzx32R8 v211:def v210:use
@@ -7838,7 +7839,7 @@ B22:
   Setcc8R #3 v255:def
   Movzx32R8 v256:def v255:use
   Mov64RM v257:def [p0.15+-*1+0 x0 f0 m0 c-]
-  Movzx32M8 v258:def [v257+-*1+0 x0 f0 m0 c-]
+  Movzx32M8 v258:def [v257+-*1+7 x0 f0 m0 c-]
   Test32RR v258:use v258:use
   Setcc8R #4 v259:def
   Movzx32R8 v260:def v259:use
@@ -8667,7 +8668,7 @@ B1:
   Setcc8R #3 v34:def
   Movzx32R8 v35:def v34:use
   Mov64RM v36:def [p0.15+-*1+0 x0 f0 m0 c-]
-  Movzx32M8 v37:def [v36+-*1+0 x0 f0 m0 c-]
+  Movzx32M8 v37:def [v36+-*1+7 x0 f0 m0 c-]
   Test32RR v37:use v37:use
   Setcc8R #4 v38:def
   Movzx32R8 v39:def v38:use
@@ -8765,7 +8766,7 @@ B4:
   Setcc8R #3 v86:def
   Movzx32R8 v87:def v86:use
   Mov64RM v88:def [p0.15+-*1+0 x0 f0 m0 c-]
-  Movzx32M8 v89:def [v88+-*1+0 x0 f0 m0 c-]
+  Movzx32M8 v89:def [v88+-*1+7 x0 f0 m0 c-]
   Test32RR v89:use v89:use
   Setcc8R #4 v90:def
   Movzx32R8 v91:def v90:use

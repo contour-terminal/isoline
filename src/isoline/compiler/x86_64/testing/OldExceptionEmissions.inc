@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // x86-64's exception and stub-call selections (#541's L6) as their C++ selected them before they became steps,
 // printed by X86_64Steps.captureOldExceptionEmissions at 5809031f3, since removed.
+// Since #576 the interrupt is read at offset 7, its step word's last byte (runtime::Interrupter).
     { "throw none",
       R"text(B0:
   entry #1 #1 #1
@@ -627,7 +628,7 @@ B1:
   Setcc8R #5 v31:def
   Movzx32R8 v32:def v31:use
   Mov64RM v33:def [p0.15+-*1+0 x0 f0 m0 c-]
-  Movzx32M8 v34:def [v33+-*1+0 x0 f0 m0 c-]
+  Movzx32M8 v34:def [v33+-*1+7 x0 f0 m0 c-]
   Test32RR v34:use v34:use
   Setcc8R #4 v35:def
   Movzx32R8 v36:def v35:use

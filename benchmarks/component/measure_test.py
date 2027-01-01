@@ -372,16 +372,19 @@ class ContextSlotsTest(unittest.TestCase):
             core = [] if phase in ("get", "getset") else ["isoline-core"]
             self.assertEqual(names, ["isoline-component", *core, "wasmtime-component"])
 
-    def verdict(self, phase, times, instructions=None):
-        """The verdict on one phase's bar, over {runner: number} of its times and instructions."""
-        judged = measure.contextSlotVerdicts({phase: times}, {phase: instructions} if instructions else None)
+    def verdict(self, phase, times, instructions=None, spreads=(0.0, 0.0)):
+        """The verdict on one phase's bar, over {runner: number} of its times and instructions, the times' A/A spreads
+        in spreads."""
+        rows = {runner: {"per_call": time, "aa_spread": spread}
+                for (runner, time), spread in zip(times.items(), spreads)}
+        judged = measure.contextSlotVerdicts({phase: rows}, {phase: instructions} if instructions else None)
         return next(verdict for bar, verdict, _ in judged if bar.phase == phase)
 
     def test_context_slot_bars(self):
         # (phase, Isoline's time, the other's, Isoline's instructions, the other's, verdict)
         rows = [
             ("get", 0.99, 1.0, 5, 5, "held"),
-            ("get", 1.00, 1.0, 5, 5, "missed"),
+            ("get", 1.00, 1.0, 5, 5, "held"),
             ("get", 1.01, 1.0, 5, 5, "missed"),
             ("get", 0.99, 1.0, 6, 5, "missed"),
             ("getset", 0.99, 1.0, 5, 5, "held"),
@@ -403,6 +406,27 @@ class ContextSlotsTest(unittest.TestCase):
             with self.subTest(phase=phase, time=time, count=count):
                 self.assertEqual(self.verdict(phase, {"isoline-component": time, other: otherTime},
                                               {"isoline-component": count, other: otherCount}), expected)
+
+    def testATieMayDifferByTheMeasuredSpread(self):
+        # (phase, Isoline's time over the other's, the two A/A spreads, verdict)
+        rows = [
+            ("get", 1.004, (0.0, 0.0), "missed"),
+            ("get", 1.004, (0.005, 0.0), "held"),
+            ("get", 1.004, (0.0, 0.005), "held"),
+            ("get", 1.006, (0.005, 0.005), "missed"),
+            ("getset", 1.004, (0.005, 0.0), "held"),
+            # A spread this large excuses nothing: the machine was not quiet.
+            ("get", 1.004, (0.02, 0.0), "open"),
+            ("get", 1.500, (0.0, 0.02), "open"),
+            # The bars against the core module have a margin of their own.
+            ("sin", 1.104, (0.005, 0.005), "missed"),
+            ("sin", 1.0, (0.03, 0.03), "held"),
+        ]
+        for phase, time, spreads, expected in rows:
+            other = "wasmtime-component" if phase in ("get", "getset") else "isoline-core"
+            with self.subTest(phase=phase, time=time, spreads=spreads):
+                self.assertEqual(self.verdict(phase, {"isoline-component": time, other: 1.0},
+                                              {"isoline-component": 5, other: 5}, spreads), expected)
 
     def testABarIsOpenUntilAllItNeedsIsMeasured(self):
         times = {"isoline-component": 0.5, "wasmtime-component": 1.0}
@@ -527,15 +551,15 @@ class ContextSlotsTest(unittest.TestCase):
         self.assertEqual(largest, {"core": 2**31 - 1, "component": 2**31 - 1})
         self.assertAlmostEqual(times["get"]["wasmtime-component"]["per_call"], 0.2e-9, delta=1e-13)
 
-    def check(self, count, pins=None, contextSlots=None):
-        """(status, output) of a check of an aarch64 tree, whose loops count as count(label) says, against pins, the
-        baseline's contextSlots.instructions, or against a whole contextSlots."""
+    def check(self, count, pins=None, contextSlots=None, architecture="aarch64"):
+        """(status, output) of a check of a tree for architecture, whose loops count as count(label) says, against
+        pins, the baseline's contextSlots.instructions, or against a whole contextSlots."""
         slots = {"instructions": pins or {}} if contextSlots is None else contextSlots
         with (unittest.mock.patch.object(measure, "tablesOf", lambda tree: {}),
               unittest.mock.patch.object(measure, "measureCells", lambda *_: {}),
               unittest.mock.patch.object(measure, "pinsSkipReason", lambda *_: "another compiler"),
               unittest.mock.patch.object(measure, "compilerOf", lambda tree: ""),
-              unittest.mock.patch.object(measure, "architectureOf", lambda tree: "aarch64"),
+              unittest.mock.patch.object(measure, "architectureOf", lambda tree: architecture),
               tempfile.TemporaryDirectory() as scratch):
             path = pathlib.Path(scratch) / "baseline.json"
             path.write_text(measure.json.dumps({**baselineOf({}), "contextSlots": slots}))
@@ -549,11 +573,10 @@ class ContextSlotsTest(unittest.TestCase):
                 for phase, _, _, guests in measure.CONTEXT_SLOT_PHASES}
 
     def testACheckWithoutPinsPrintsTheCountsToPin(self):
-        # Wasmtime's are not pinned, and get, which counts more than Wasmtime's, is reported alone.
-        status, output = self.check(lambda label: 9.04 if "isoline" in label else 5.0)
+        # Wasmtime's are not pinned.
+        status, output = self.check(lambda label: 9.04 if "isoline" in label else 9.0)
         self.assertEqual(status, 0)
         self.assertIn("instructions sin isoline-core: 9.0 per iteration", output)
-        self.assertIn("reported: get: missed", output)
         self.assertIn("no counts are pinned for aarch64; measured: " + measure.json.dumps(self.pins(9.0)), output)
 
     def testACheckEnforcesTheBarsAgainstTheCoreModule(self):
@@ -572,6 +595,56 @@ class ContextSlotsTest(unittest.TestCase):
                                   f"{component / 100:.3f} in instructions (the bar: at most 1.10)", output)
                 # An enforced bar is judged by instructions alone, so no line calls it open for want of a time.
                 self.assertNotIn(f"{loop}: open", output)
+
+    def testACheckEnforcesTheTiesWithWasmtime(self):
+        # (loop, the component's instructions, Wasmtime's 8, the check's status): whole instructions, no margin.
+        for loop, component, expected in [("get", 8.0, 0), ("get", 8.4, 0), ("get", 7.0, 0), ("get", 9.0, 1),
+                                          ("getset", 8.0, 0), ("getset", 9.0, 1), ("sqrt", 9.0, 0)]:
+            with self.subTest(loop=loop, component=component):
+                counted = f"context-slots.{loop}.isoline-component"
+                status, output = self.check(lambda label: component if label == counted else 8.0)
+                self.assertEqual(status, expected)
+                if loop != "sqrt":
+                    self.assertIn(f"enforced: {loop}: {'missed' if expected else 'held'}: isoline-component / "
+                                  f"wasmtime-component {component / 8:.3f} in instructions (the bar: at most 1.00, in "
+                                  "whole instructions)", output)
+
+    def testABarIsEnforcedOnItsProcessorsAlone(self):
+        # (loop, processor, the component's instructions, the other runners' 7, the line, the check's status): on x86-64
+        # getset takes more than Wasmtime's, by which a check there does not fail.
+        rows = [
+            ("get", "aarch64", 9.0, "enforced: get: missed", 1),
+            ("get", "x86_64", 9.0, "enforced: get: missed", 1),
+            ("get", "x86_64", 7.0, "enforced: get: held", 0),
+            ("getset", "aarch64", 9.0, "enforced: getset: missed", 1),
+            ("getset", "x86_64", 9.0, "reported: getset: missed: isoline-component / wasmtime-component 1.286", 0),
+            ("getset", "x86_64", 7.0, "reported: getset: held", 0),
+            ("sin", "x86_64", 9.0, "enforced: sin: missed", 1),
+            ("malloc", "x86_64", 9.0, "enforced: malloc: missed", 1),
+        ]
+        for loop, architecture, component, line, expected in rows:
+            with self.subTest(loop=loop, architecture=architecture, component=component):
+                counted = f"context-slots.{loop}.isoline-component"
+                status, output = self.check(lambda label: component if label == counted else 7.0,
+                                            architecture=architecture)
+                self.assertEqual(status, expected)
+                self.assertIn(line, output)
+
+    def testEveryBarNamesProcessorsWithACodeGenerator(self):
+        for bar in measure.CONTEXT_SLOT_BARS:
+            with self.subTest(bar=bar.phase):
+                self.assertTrue(bar.enforcedOn)
+                self.assertLessEqual(set(bar.enforcedOn), set(measure.CONTEXT_SLOT_PROCESSORS))
+
+    def testACheckSaysWhatItCannotJudge(self):
+        # Without Wasmtime a check counts no row of it: its two bars are said not to be judged, and fail nothing.
+        with unittest.mock.patch.object(measure, "contextSlotRunnersPresent",
+                                        lambda _: [self.runner(name) for name in measure.CONTEXT_SLOT_PINNED]):
+            status, output = self.check(lambda label: 9.0)
+        self.assertEqual(status, 0)
+        for loop in ("get", "getset"):
+            self.assertIn(f"enforced: {loop}: not judged: no count of wasmtime-component", output)
+        self.assertIn("enforced: sin: held", output)
 
     def testACheckHoldsTheProcessorsPins(self):
         # A count may differ by 0.2 %, or by half an instruction where that is less.

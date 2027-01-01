@@ -951,6 +951,8 @@ namespace stepRows
         static_cast<int32_t>(layoutOf(GcHeapViewField::ActiveHalfStart).offset);
     /// Where it holds the heap's bound.
     inline constexpr auto GcHeapViewBound = static_cast<int32_t>(layoutOf(GcHeapViewField::Bound).offset);
+    /// The step word's byte that says whether the store is interrupted (runtime::Interrupter).
+    inline constexpr auto InterruptByte = runtime::Interrupter::InterruptByteOffset;
     /// Where the GC heap's view holds its bump pointer (GcHeapViewField::Bump).
     inline constexpr auto GcHeapViewBump = static_cast<int32_t>(layoutOf(GcHeapViewField::Bump).offset);
     /// Where it holds the limit of the inline allocations' window.

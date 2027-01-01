@@ -289,26 +289,37 @@ struct Disassembly
 
 } // namespace
 
-TEST_CASE("Arm64Lowering.pollTestsBeforeDecrement")
+TEST_CASE("Arm64Lowering.pollSubtractsTheStepWord")
 {
-    // A loop's poll on the countdown's register (Deterministic): the interrupt flag's byte at the address a
-    // register holds (Operation::InterruptFlagAddress, loaded from the execution state ahead of the loop),
-    // cbnz to the slow path; then the countdown tested (cbz) before it is decremented (sub #1), so that it
-    // never wraps.
+    // A loop's poll on the countdown's register (Deterministic): the step word at the address a register
+    // holds (Operation::InterruptFlagAddress, loaded from the execution state ahead of the loop), subtracted
+    // from the countdown, and b.ls to the slow path, which adds the same register back before it stores the
+    // countdown.
     auto const code = compiled("(module (func (loop $l (br $l))))");
     auto const function = functionOf(code, 0);
     INFO(function.text());
-    auto const poll =
-        std::to_array({ Mnemonic::LdrB, Mnemonic::CbnzW, Mnemonic::CbzX, Mnemonic::SubImmediateX });
+    auto const poll = std::to_array({ Mnemonic::LdrX, Mnemonic::SubsX, Mnemonic::BCond });
     auto const at = function.find(poll);
     REQUIRE(at.has_value());
-    // The countdown cbz tests is the one sub decrements, by one.
-    auto const test = function.words[*at + 2];
-    auto const decrement = function.words[*at + 3];
-    CHECK(registerAt(test, 0) == registerAt(decrement, 0));
-    CHECK(registerAt(decrement, 5) == registerAt(decrement, 0));
-    CHECK(((decrement >> 10) & 0xFFF) == 1);
-    // The byte is read into x16 from an allocatable register, which an ldr from the execution state (x28)
+    // The countdown is subtracted in place, and the word subtracted is the one loaded.
+    auto const subtraction = function.words[*at + 1];
+    auto const countdown = registerAt(subtraction, 0);
+    CHECK(countdown != 31);
+    CHECK(registerAt(subtraction, 5) == countdown);
+    CHECK(registerAt(subtraction, 16) == 16);
+    // Lower or same: lower alone would go on from an interrupt at a countdown of 2^64 - 1.
+    auto const branch = function.words[*at + 2];
+    CHECK((branch & 0xFU) == std::to_underlying(isoline::compiler::arm64::ConditionCode::LowerOrSame));
+    // The slow path undoes the subtraction with the same x16, then stores the countdown.
+    auto const slow = *at + 2 + ((branch >> 5) & 0x7'FFFFU);
+    REQUIRE(slow + 1 < function.rows.size());
+    CHECK(function.rows[slow] == Mnemonic::AddX);
+    CHECK(registerAt(function.words[slow], 0) == countdown);
+    CHECK(registerAt(function.words[slow], 5) == countdown);
+    CHECK(registerAt(function.words[slow], 16) == 16);
+    CHECK(function.rows[slow + 1] == Mnemonic::StrX);
+    CHECK(registerAt(function.words[slow + 1], 0) == countdown);
+    // The word is read into x16 from an allocatable register, which an ldr from the execution state (x28)
     // set before it.
     auto const flag = registerAt(function.words[*at], 5);
     CHECK(registerAt(function.words[*at], 0) == 16);
@@ -352,15 +363,24 @@ TEST_CASE("Arm64Lowering.aBackEdgeACallCoversTestsNoFlag")
 {
     // #42 item 1: in Production code a loop that calls $f on every path charges its back edge (cbz, sub #1)
     // but leaves the flag to $f's entry poll: the function's only flag test is its own entry's. Deterministic
-    // code tests it at the back edge too.
+    // code tests it at the back edge too, by the step word it subtracts.
     constexpr auto Wat = std::string_view { "(module (func $f) (func (loop $l (call $f) (br $l))))" };
     for (auto const mode: { isoline::runtime::ExecutionMode::Production, Deterministic })
     {
         auto const function = functionOf(compiled(Wat, mode), 1);
         INFO(function.text());
-        auto const flagTests = std::ranges::count(function.rows, Mnemonic::LdrB);
-        CHECK(flagTests == (mode == Deterministic ? 2 : 1));
-        CHECK(function.find(std::to_array({ Mnemonic::CbzX, Mnemonic::SubImmediateX })).has_value());
+        CHECK(std::ranges::count(function.rows, Mnemonic::LdrB) == 1);
+        // Past the entry's own cbz and sub #1.
+        auto const charges = std::to_array({ Mnemonic::CbzX, Mnemonic::SubImmediateX });
+        auto const entry = function.find(charges);
+        REQUIRE(entry.has_value());
+        auto const chargesAgain =
+            std::ranges::any_of(std::views::iota(*entry + 1, function.rows.size()),
+                                [&](std::size_t index) { return function.hasAt(index, charges); });
+        CHECK(chargesAgain == (mode != Deterministic));
+        auto const subtractsTheWord =
+            function.find(std::to_array({ Mnemonic::LdrX, Mnemonic::SubsX, Mnemonic::BCond })).has_value();
+        CHECK(subtractsTheWord == (mode == Deterministic));
     }
 }
 
@@ -559,13 +579,10 @@ TEST_CASE("Arm64Lowering.trapPathsStoreTheCountdown")
         auto const site = static_cast<std::size_t>(static_cast<int64_t>(index) + offset);
         REQUIRE(site < function.rows.size());
         CHECK(storesTheCountdown(site));
-        // The countdown the site stores is the one the loop's poll tests: its cbz x, the last one (the entry
-        // poll's comes first).
-        auto const indices = std::views::iota(std::size_t { 0 }, function.rows.size()) | std::views::reverse;
-        auto const poll = std::ranges::find_if(
-            indices, [&](std::size_t at) { return function.rows[at] == Mnemonic::CbzX; });
-        REQUIRE(poll != indices.end());
-        CHECK(registerAt(function.words[site], 0) == registerAt(function.words[*poll], 0));
+        // The countdown the site stores is the one the loop's poll subtracts the step word from.
+        auto const poll = function.find(std::to_array({ Mnemonic::LdrX, Mnemonic::SubsX, Mnemonic::BCond }));
+        REQUIRE(poll.has_value());
+        CHECK(registerAt(function.words[site], 0) == registerAt(function.words[*poll + 1], 0));
     }
     CHECK(divisions == 1);
     // Stored by the entry poll, on the trap path and on the loop poll's slow path only.

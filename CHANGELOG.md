@@ -34,6 +34,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
   module's context slot imports as a third parameter. Pass them to `Engine::load()`, `precompileWithProof()` and
   `loadPrecompiled()`, and add them to the key of a cache that keys modules by their bytes; `Component::load()` refuses a
   module loaded with another list. See [embedding.md](docs/embedding.md).
+- **A loop in compiled code polls for interrupts and the step limit with three instructions, not four**, which makes the
+  tightest loops up to a third faster on an M1 Max. Steps, limits and interrupts are as before. **Breaking for code that
+  reads the interrupt as generated code does:** `Interrupter::flagForGeneratedCode()`, an address of one byte, is now
+  `stepWordForGeneratedCode()`, an address of a 64-bit word that is 1 until the interrupt; `state()` is unchanged (#576).
 - **Breaking: two load errors have a new last alternative** (#576), which code that visits every alternative must
   handle: `api::LoadError` has `ContextSlotImportsRefused`, for a list of context slot imports that does not fit the
   module it is given with, and `component::api::ComponentLoadError` has `CoreModuleContextSlotsMismatch`, for a core

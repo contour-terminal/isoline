@@ -69,8 +69,9 @@ enum class RoutineValue : uint8_t
     CursorTop,        ///< [rcx]: the page an allocation's probe touches.
     FrameTop,         ///< [rbp]: the frame pointer's word.
     Cost,             ///< A host adapter's call's cost in stack values: its parameters, results and frame.
-    RaxTop,           ///< [rax]: the interrupt flag the host adapter's entry poll reads.
-    R11Top,           ///< [r11]: the interrupt flag its HostReturn poll reads.
+    RaxInterruptByte, ///< [rax + 7]: the step word's interrupt byte, which the host adapter's entry poll
+                      ///< reads.
+    R11InterruptByte, ///< [r11 + 7]: the same byte, which its HostReturn poll reads.
     ResultAreaHigh,   ///< The thunk's result area's second word.
     Callable,         ///< The thunk's callable's argument register.
     FrameArgument,    ///< The thunk's frame's argument register.

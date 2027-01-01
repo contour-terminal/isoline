@@ -131,7 +131,7 @@ CompiledExecutor::StoreBinding::StoreBinding(runtime::Store& store, CompiledExec
              .codeIndex = &codeIndex,
              .preparedThreads = executor.config().preparedThreads.get(),
              .stackBounds = executor._stackBounds },
-    state { lineAlignedState({ .interruptFlag = store.interrupter()->flagForGeneratedCode(),
+    state { lineAlignedState({ .interruptFlag = store.interrupter()->stepWordForGeneratedCode(),
                                .stubs = stubEntries().data(),
                                .dispatchRows = store.dispatchRows(),
                                .dispatchCapacity = store.dispatchCapacity(),

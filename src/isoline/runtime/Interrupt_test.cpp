@@ -7,6 +7,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <format>
+#include <limits>
 #include <memory>
 #include <thread>
 
@@ -41,17 +42,23 @@ TEST_CASE("Interrupter.isWaitFreeAndSticky")
     CHECK(interrupter.state() == InterruptState::Interrupted);
 }
 
-TEST_CASE("Interrupter.flagForGeneratedCodeReadsTheState")
+TEST_CASE("Interrupter.stepWordForGeneratedCodeReadsTheState")
 {
-    // Generated code tests the byte against 0 (Running) at every poll, through one stable address.
+    // Generated code reads the step word through one stable address: a loop's poll takes it from the
+    // countdown, one step while running and more than any countdown but the highest once interrupted; every
+    // other poll tests its interrupt byte against 0.
     auto interrupter = Interrupter {};
-    auto const* flag = interrupter.flagForGeneratedCode();
-    REQUIRE(flag != nullptr);
-    CHECK(interrupter.flagForGeneratedCode() == flag);
-    CHECK(flag->load() == 0);
+    auto const* stepWord = interrupter.stepWordForGeneratedCode();
+    REQUIRE(stepWord != nullptr);
+    CHECK(interrupter.stepWordForGeneratedCode() == stepWord);
+    auto const interruptByteOf = [](uint64_t word) {
+        return (word >> (8 * Interrupter::InterruptByteOffset)) & 0xFFU;
+    };
+    CHECK(stepWord->load() == 1);
+    CHECK(interruptByteOf(stepWord->load()) == 0);
     interrupter.interrupt();
-    CHECK(flag->load() != 0);
-    CHECK(flag->load() == static_cast<uint8_t>(InterruptState::Interrupted));
+    CHECK(stepWord->load() == std::numeric_limits<uint64_t>::max());
+    CHECK(interruptByteOf(stepWord->load()) != 0);
 }
 
 TEST_CASE("Interrupt.pollSitesPublishTheirRules")
