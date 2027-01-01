@@ -382,13 +382,16 @@ namespace
         /// What a pointer leads to, if that can be read.
         [[nodiscard]] static Found<TypedValuePtr> targetOf(ITypedValue& pointer)
         {
-            if (!pointer.asUnsigned().has_value())
-                return missing(pointer);
             auto target = pointer.target();
-            // One that is null, or leads outside of the memory.
-            if (target == nullptr || !target->probe().has_value())
-                return std::unexpected { Miss::Damaged };
-            return target;
+            // Where it leads may be outside of the memory.
+            if (target != nullptr)
+                return target->probe().has_value() ? Found<TypedValuePtr> { std::move(target) }
+                                                   : std::unexpected { Miss::Damaged };
+            auto const address = pointer.asUnsigned();
+            if (!address.has_value())
+                return missing(pointer);
+            // One to `void`, or to what nothing describes, may lead to anything.
+            return std::unexpected { *address == 0 ? Miss::Damaged : Miss::Layout };
         }
 
         [[nodiscard]] static Found<RuleNumber> numberIn(TypedValuePtr const& value)
@@ -420,10 +423,30 @@ namespace
     class TextWriter
     {
       public:
-        explicit TextWriter(FormatContext& context) noexcept: _context { &context } {}
+        explicit TextWriter(FormatContext& context):
+            _context { &context },
+            _parts { .textOf = [this](ITypedValue& part) { return within(part); }, .left = MostFieldsInText }
+        {
+        }
+        TextWriter(TextWriter const&) = delete;
+        TextWriter& operator=(TextWriter const&) = delete;
+        TextWriter(TextWriter&&) = delete;
+        TextWriter& operator=(TextWriter&&) = delete;
+        ~TextWriter() = default;
 
-        /// The text of a value.
+        /// The text of a value: the whole, or a part that a rule puts in. Each has fields of variants of its
+        /// own.
         [[nodiscard]] std::string of(ITypedValue& value)
+        {
+            auto const left = std::exchange(_parts.left, MostFieldsInText);
+            auto result = within(value);
+            _parts.left = left;
+            return result;
+        }
+
+        /// The text of a value that is all there is of another one: a field of a variant, or what a value is
+        /// shown as. Its fields of variants are among those of the other one.
+        [[nodiscard]] std::string within(ITypedValue& value)
         {
             if (_depth == MostTextDepth || _values == MostTextValues)
                 return std::string { OmittedText };
@@ -451,7 +474,7 @@ namespace
         {
             auto const view = viewOf(*_context, value);
             if (view.shape == nullptr)
-                return view.refusal.empty() ? value.text() : std::string { view.refusal };
+                return view.refusal.empty() ? value.textWith(_parts) : std::string { view.refusal };
             if (view.summary == nullptr)
                 return view.shape->text(*this);
             auto const evaluator = Evaluator { *_context, value, view.arguments };
@@ -492,6 +515,7 @@ namespace
         [[nodiscard]] std::string countText(IShape const& shape) const;
 
         FormatContext* _context;
+        PartTexts _parts; ///< The fields of variants, which rules may be for: how many more there may be.
         uint32_t _depth = 0;
         uint32_t _values = 0;
     };
@@ -544,7 +568,7 @@ namespace
 
         [[nodiscard]] std::string text(TextWriter& writer) const override
         {
-            return writer.of(*_standIn.value);
+            return writer.within(*_standIn.value);
         }
         // Its children are those of the value, which shownOf() goes on to.
         [[nodiscard]] std::optional<StandIn> standIn() const override { return _standIn; }
@@ -596,11 +620,49 @@ namespace
         return std::format("size {}", count);
     }
 
+    /// Where elements are, one behind the other.
+    struct Row
+    {
+        TypedValuePtr data {};      ///< A pointer to the first, or their array.
+        TypedValuePtr prototype {}; ///< One of their type; null where it is the type that `data` leads to.
+        uint64_t bytes = 0;         ///< With a prototype: how large each is.
+
+        /// The element of a number; null if there is none.
+        [[nodiscard]] TypedValuePtr element(uint64_t index) const
+        {
+            if (prototype == nullptr)
+                return data->element(index);
+            auto const first = data->isPointer() ? data->asUnsigned() : data->address();
+            if (first.value_or(0) == 0
+                || (bytes != 0 && index > (std::numeric_limits<uint64_t>::max() - *first) / bytes))
+                return nullptr;
+            return prototype->at(*first + (index * bytes))->named(std::format("[{}]", index));
+        }
+
+        /// How many elements the array has room for that `data` is.
+        [[nodiscard]] uint64_t bound() const
+        {
+            // Its own bound counts its own elements, not those of a prototype.
+            if (prototype == nullptr)
+                return data->childCount().value_or(0);
+            return bytes == 0 ? std::numeric_limits<uint64_t>::max() : data->byteSize().value_or(0) / bytes;
+        }
+
+        /// Whether there may be elements, but nothing says how large they are, as where their type is just
+        /// declared. That tells nothing about the memory.
+        [[nodiscard]] bool isOfUnknownSize() const
+        {
+            if (element(0) != nullptr)
+                return false;
+            return data->isPointer() ? data->asUnsigned().value_or(0) != 0 : !data->byteSize().has_value();
+        }
+    };
+
     /// Elements in one row behind a pointer or in an array.
     class ItemsShape final: public IShape
     {
       public:
-        ItemsShape(TypedValuePtr data, uint64_t size) noexcept: _data { std::move(data) }, _size { size } {}
+        ItemsShape(Row row, uint64_t size) noexcept: _row { std::move(row) }, _size { size } {}
 
         [[nodiscard]] std::string text(TextWriter& /*writer*/) const override
         {
@@ -618,7 +680,7 @@ namespace
             auto result = ShapePage { { .end = range.end } };
             for (auto const index: std::views::iota(range.first, range.last))
             {
-                auto element = _data->element(index);
+                auto element = _row.element(index);
                 // It was there for the rule, but the guest's other threads may have changed the pointer.
                 if (element == nullptr)
                 {
@@ -631,7 +693,7 @@ namespace
         }
 
       private:
-        TypedValuePtr _data;
+        Row _row;
         uint64_t _size;
     };
 
@@ -785,7 +847,10 @@ namespace
 
       private:
         /// How many elements `items` has.
-        [[nodiscard]] Found<uint64_t> sizeOf(ItemsKind const& kind, ITypedValue& data) const;
+        [[nodiscard]] Found<uint64_t> sizeOf(ItemsKind const& kind, Row const& row) const;
+
+        /// Where the elements of `items` are.
+        [[nodiscard]] Found<Row> rowOf(ItemsKind const& kind, TypedValuePtr data) const;
 
         /// The value behind as many `next` as the index says.
         [[nodiscard]] Found<TypedValuePtr> alternative(ChoiceKind const& kind, Path const& value) const;
@@ -887,16 +952,20 @@ namespace
         QuotedString _shown;
     };
 
-    Found<uint64_t> ShapeMaker::sizeOf(ItemsKind const& kind, ITypedValue& data) const
+    Found<uint64_t> ShapeMaker::sizeOf(ItemsKind const& kind, Row const& row) const
     {
+        auto& data = *row.data;
         if (!kind.end.has_value())
         {
             auto const size = _evaluator->size(kind.size);
             if (!size.has_value())
                 return std::unexpected { size.error() };
+            // One without elements is empty, whatever they would be.
+            if (*size != uint64_t { 0 } && row.isOfUnknownSize())
+                return std::unexpected { Miss::Layout };
             if (data.isPointer())
                 return size->value_or(0);
-            auto const bound = data.childCount().value_or(0);
+            auto const bound = row.bound();
             // An array has no more than it holds.
             return size->value_or(bound) <= bound ? Found<uint64_t> { size->value_or(bound) }
                                                   : std::unexpected { Miss::Damaged };
@@ -907,11 +976,27 @@ namespace
             return std::unexpected { begin.has_value() ? end.error() : begin.error() };
         if (*begin == *end)
             return 0;
-        auto const element = data.element(0);
+        if (*begin < *end && row.isOfUnknownSize())
+            return std::unexpected { Miss::Layout };
+        auto const element = row.element(0);
         auto const bytes = element != nullptr ? element->byteSize().value_or(0) : 0;
         if (bytes == 0 || *end < *begin || (*end - *begin) % bytes != 0)
             return std::unexpected { Miss::Damaged };
         return (*end - *begin) / bytes;
+    }
+
+    Found<Row> ShapeMaker::rowOf(ItemsKind const& kind, TypedValuePtr data) const
+    {
+        if (kind.element.empty())
+            return Row { .data = std::move(data) };
+        auto prototype = _context->prototype(_evaluator->value(), _evaluator->nameWith(kind.element));
+        auto const bytes = prototype != nullptr ? prototype->byteSize() : std::nullopt;
+        if (!bytes.has_value())
+            return std::unexpected { Miss::Layout };
+        // An optimised program may keep an array elsewhere than in memory, and only there others lie in it.
+        if (!data->isPointer() && !data->address().has_value())
+            return std::unexpected { Miss::NotAvailable };
+        return Row { .data = std::move(data), .prototype = std::move(prototype), .bytes = *bytes };
     }
 
     Found<ShapePtr> ShapeMaker::operator()(ItemsKind const& kind) const
@@ -928,15 +1013,31 @@ namespace
         // One that cannot be read has no children, but is not empty.
         if (isArray && !(*data)->probe().has_value())
             return Evaluator::missing(**data);
-        auto const size = sizeOf(kind, **data);
+        auto const row = rowOf(kind, *data);
+        if (!row.has_value())
+            return std::unexpected { row.error() };
+        auto const size = sizeOf(kind, *row);
         if (!size.has_value())
             return std::unexpected { size.error() };
+        if (kind.capacity.has_value())
+        {
+            auto const capacity = _evaluator->size(*kind.capacity);
+            if (!capacity.has_value())
+                return std::unexpected { capacity.error() };
+            if (*size > *capacity)
+            {
+                // Of elements without bytes there may be any number, and nothing is allocated for them.
+                auto const first = row->element(0);
+                if (first == nullptr || first->byteSize() != uint64_t { 0 })
+                    return std::unexpected { Miss::Damaged };
+            }
+        }
         if (*size > 0)
         {
             if (!isArray && !(*data)->asUnsigned().has_value())
                 return Evaluator::missing(**data);
             // Where the last one is in the memory, the others are.
-            auto const last = (*data)->element(*size - 1);
+            auto const last = row->element(*size - 1);
             if (last == nullptr)
                 return std::unexpected { Miss::Damaged };
             if (auto const kept = last->probe(); !kept.has_value() && !isUnknown(kept.error()))
@@ -946,7 +1047,7 @@ namespace
             return stringIn(**data, *size, kind, LongestText).transform([&](QuotedString shown) -> ShapePtr {
                 return std::make_shared<StringShape>(*data, *size, kind, std::move(shown));
             });
-        return std::make_shared<ItemsShape>(*data, *size);
+        return std::make_shared<ItemsShape>(*row, *size);
     }
 
     Found<Link> ShapeMaker::linkOf(ITypedValue& node, Path const& path)
@@ -1078,6 +1179,8 @@ namespace
         if (pointer == nullptr || !pointer->probe().has_value())
             return std::unexpected { Miss::Damaged };
         if (!pointer->isPointer())
+            return std::unexpected { Miss::Layout };
+        if (Row { .data = pointer }.isOfUnknownSize())
             return std::unexpected { Miss::Layout };
         // The pointer may be null, and then its type does not tell; where it is read there must be blocks.
         auto const element = pointer->element(0);
@@ -1219,7 +1322,7 @@ namespace
     {
         if (value.isPointer())
             return {};
-        auto choice = context.ruleFor(value.plainTypeName());
+        auto choice = context.ruleFor(value.plainTypeName(), value.language());
         if (!choice.has_value())
             return {};
         auto* const match = &choice->match;
@@ -1340,7 +1443,7 @@ namespace
             if (_value->isPointer())
                 return "a pointer is shown as such: no rule applies to it";
             auto const typeName = _value->plainTypeName();
-            auto const choice = _context->ruleFor(typeName);
+            auto const choice = _context->ruleFor(typeName, _value->language());
             if (!choice.has_value())
                 return std::format("there is no rule for the type `{}`", typeName);
             auto const& rule = *choice->match.rule;
@@ -1479,6 +1582,20 @@ namespace
             return faultIn(prototype->at(first.value_or(0)), node, links);
         }
 
+        /// What a rule needs of types that it names, and that is not there; nothing if it names none.
+        [[nodiscard]] std::optional<std::string> faultInTypes(Evaluator const& evaluator,
+                                                              KindRule const& kind)
+        {
+            auto const* const items = std::get_if<ItemsKind>(&kind);
+            if (items == nullptr || items->element.empty())
+                return faultInNodes(evaluator, kind);
+            auto const name = evaluator.nameWith(items->element);
+            auto const element = _context->prototype(*_value, name);
+            if (element != nullptr && element->byteSize().has_value())
+                return std::nullopt;
+            return std::format("there is no type `{}`, or it cannot be told which of several is meant", name);
+        }
+
         [[nodiscard]] static std::optional<std::string> faultOn(Evaluator const& evaluator,
                                                                 Operand const& operand)
         {
@@ -1533,6 +1650,7 @@ namespace
                                add(items.data);
                                add(items.array);
                                add(items.size);
+                               add(items.capacity);
                                add(items.end);
                            },
                            [&](ListKind const& list) {
@@ -1595,7 +1713,7 @@ namespace
                                                          faultOn(evaluator, *path).value_or(ChangedText)) };
             auto const shape = std::visit(ShapeMaker { *_context, evaluator }, variant.kind);
             if (!shape.has_value() && shape.error() == Miss::Layout)
-                return { .text = faultInNodes(evaluator, variant.kind)
+                return { .text = faultInTypes(evaluator, variant.kind)
                                      .value_or("a member is not of the type that the rule needs") };
             auto const valid = evaluator.hold(variant.valid);
             if (valid != true)
@@ -1818,12 +1936,13 @@ namespace
 
 } // namespace
 
-std::optional<FormatContext::Choice> FormatContext::ruleFor(std::string_view typeName) const
+std::optional<FormatContext::Choice> FormatContext::ruleFor(std::string_view typeName,
+                                                            SourceLanguage language) const
 {
     auto const findIn = [&](std::vector<FormatterRules> const& files,
                             std::string_view owner) -> std::optional<Choice> {
         for (auto const index: std::views::iota(std::size_t { 0 }, files.size()) | std::views::reverse)
-            if (auto match = files[index]._rules->find(typeName))
+            if (auto match = files[index]._rules->find(typeName, language))
                 return Choice { .match = *std::move(match),
                                 .origin = std::format("file {} of the {}", index + 1, owner) };
         return std::nullopt;
@@ -1834,7 +1953,7 @@ std::optional<FormatContext::Choice> FormatContext::ruleFor(std::string_view typ
         return choice;
     if (_formatters.builtIn == BuiltInRules::Ignored)
         return std::nullopt;
-    return FormatterRules::builtIn()._rules->find(typeName).transform([](RuleSet::Match&& match) {
+    return FormatterRules::builtIn()._rules->find(typeName, language).transform([](RuleSet::Match&& match) {
         return Choice { .match = std::move(match), .origin = "the built-in rules" };
     });
 }
@@ -1867,8 +1986,9 @@ TypedValuePtr FormatContext::prototype(ITypedValue& holder, std::string const& n
     if (auto const known = _prototypes.find(key); known != _prototypes.end())
         return known->second;
     auto found = holder.objectAt(name, 0);
-    if (found == nullptr)
-        return nullptr;
+    // The next page may read on to find what describes it.
+    if (found == nullptr || !found->byteSize().has_value())
+        return found;
     if (_prototypes.size() == MostPrototypes)
         _prototypes.clear();
     return _prototypes.emplace(std::move(key), std::move(found)).first->second;

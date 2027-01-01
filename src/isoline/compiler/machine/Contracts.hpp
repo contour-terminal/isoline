@@ -346,7 +346,7 @@ namespace contract
     }
 
     /// Clobbers every register @p convention does not preserve.
-    [[nodiscard]] constexpr ContractClobbers clobbersOf(ConventionRef convention) noexcept
+    [[nodiscard]] consteval ContractClobbers clobbersOf(ConventionRef convention) noexcept
     {
         return ContractClobbers { .kind = ClobberKind::Convention, .convention = convention };
     }
@@ -364,7 +364,7 @@ namespace contract
     }
 
     /// Calls the stub its operand @p position names.
-    [[nodiscard]] constexpr ContractStubs stubOperand(uint8_t position) noexcept
+    [[nodiscard]] consteval ContractStubs stubOperand(uint8_t position) noexcept
     {
         return ContractStubs { .operand = position };
     }

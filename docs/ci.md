@@ -341,19 +341,45 @@ links take 7 to 8.4 GB each under ASan and in a GCC debug build, and Ninja ran f
 its runner:
 - **One link at a time.** `cmake/IsolineLinkPool.cmake` puts every link of a Linux build into a Ninja pool, sized by the
   memory the build may use (`ISOLINE_LINK_MEMORY_MIB` a link): the machine's, or the cgroup's limit where that is
-  smaller. A hosted runner so links one executable at a time, and a job needs no setting of its own. The compiles keep
-  every processor.
+  smaller. A hosted runner so links one executable at a time, and a job needs no setting of its own.
+- **One heavy compile at a time.** `cmake/IsolineCompilePool.cmake` does the same for the two files whose compiles take
+  several times any other's memory, `compiler/x86_64/StepInterpreter.cpp` and `compiler/arm64/StepInterpreter.cpp`: as
+  many at once as half the build's memory holds, one on a hosted runner. Every other compile keeps a processor each.
+  - Measured (hosted runners, uncached x86-64 ASan builds that passed): 0.6 GiB of 15.6 were available at 05:24:23 in
+    job 163786674043 (run 52903658957), and 0.9 at 05:46:23 in job 163053986660 (run 52686781985). In both builds, the
+    two times the available memory fell below 1.5 GiB ended as these two files did, once in `isoline_core` and once in
+    `isoline_core_pic`.
+  - Estimated (on Windows, clang++ 22 with the ASan build's `-O0 -g` and sanitizers, 2026-12-31): peak working sets of
+    4.5 GiB (x86-64's) and 4.2 (arm64's). The next largest of `isoline_core`'s 208 compiles took 1.7, the interpreter's
+    dispatch files up to 1.0, and the median 0.6.
+  - Likely, not proven: that this memory is what lost the ASan build's runner twice in a row (run 52884505010,
+    attempts 1 and 2, "lost communication with the server"). Its log was lost with it.
+  - A pool for single files needs CMake 4.2. The runner images have 3.31. There each of the files' objects depends on
+    the one before it instead, those of `isoline_core_pic` after those of `isoline_core`. That chain has costs a pool
+    has not: an edit of the first file recompiles the second, and if the first fails, the second's errors stay unseen,
+    even with the `-k 0` below. A build that may run two of these compiles or more, from about 18.4 GiB of memory, has
+    no limit at all before CMake 4.2.
+- **The compile cache's daemon keeps 512 MiB** (`--max-memory`, `.github/actions/pace`). By default `pace-kv` keeps up
+  to a quarter of the machine's memory, and reads a build's whole store into it at the first hit. The hosted jobs with
+  the ASan store had 9.5 to 10.1 GiB available before their builds began, and the coverage builds, which have no store,
+  14.3 (runs 52903658957 and 52686781985). The GCC debug build, whose store is as large, began with 14.4 (job
+  163786673978): presumably nothing had hit its store yet. `pace-kv` 0.8.0, on Windows and with a store of synthetic
+  entries, held 4.0 GiB after plain GETs of 5.5 GiB with the default a hosted runner gets, and 0.5 with this one, and
+  answered them as fast (2026-12-31).
 - **`scripts/hosted-build.sh`** runs the build command of every job of `build.yml` whose Build step builds a whole Linux
   tree, and the builds of a milestone's fuzz campaign (`fuzz-campaign.yml`). The exception is `codeql.yml`, whose tool cache the script would delete. On a hosted runner it passes
   `cmake --build` `-- -k 0`, so that a failing build reports every error in one run and not the first alone. There it also
   adds 8 GB of swap (not in a container, which may not), and deletes about 18 GB of preinstalled SDKs beside the build. A
   container job mounts those under `/host`. The largest tree, clang-asan's, took 77.0 GB on x86-64 and 84.2 GB on arm64
   on 2026-12-28 (below), and a shard's tests write more. Elsewhere it only runs the command.
-- **The build yields to the runner.** On a hosted runner the script runs the build at `nice` 10 and as the kernel's first
-  choice to kill (`oom_score_adj` 1000). It also puts it in a cgroup of its own, whose memory limit is 2 GiB below the
-  machine's. A build that outgrows its memory and the swap then loses a compiler or a linker, not its runner: the log has
-  the failed step, and an error that counts the processes killed. A container may not make a cgroup, so the C++26 and
-  GCC modules jobs have the priority and the kernel's choice alone.
+- **The build yields to the runner.** On a hosted runner the script runs the build at `nice` 10 and as the kernel's
+  first choice to kill (`oom_score_adj` 1000). It also puts it in a cgroup of its own, whose memory limit is 2 GiB
+  below what is available as the build begins, and 4 GiB at least. Until 2026-12-31 it was 2 GiB below the machine's
+  memory, 13.6 GiB. With 9.5 available, a build could not reach that before the machine ran out, so the limit
+  protected nothing, and hardly any of the build's memory went to the swap (0.2 GiB at the low point above). A build
+  that outgrows its memory and the swap then loses a compiler or a linker, not its runner: the log has the failed
+  step, and an error that counts the processes killed. A container may not make a cgroup, so the C++26 and GCC modules
+  jobs have the priority and the kernel's choice alone.
 - **The hosted debug GCC builds link without debug information** (`-Wl,--strip-debug`, the workflow's
   `HOSTED_GCC_LINK_FLAGS`): `linux-gcc-build`, `linux-gcc-cxx26` and `linux-gcc-modules`. GNU ld then leaves out the
   objects' debug sections and skips their relocations. The objects keep theirs, so the compile cache's entries stay the
@@ -521,11 +547,15 @@ The jobs of the quick lane, and their full-lane rows, compile through
 1. It installs `pace-cc` and `pace-kv`, each archive checked against its pinned SHA-256.
 2. It restores the job's store from the GitHub Actions cache.
 3. It starts `pace-kv` on that store.
-4. It compiles a probe through `pace-cc` until `pace-kv` reports a hit or a miss, for up to two minutes, and logs
-   the wait. A daemon that accepts a connection may not yet serve a fetch from a store it has just opened. On
-   macOS, the configure's single probe (a 2-second exchange, capped at 10 seconds) failed that way in 14 of 15
-   jobs, and those builds compiled uncached without a warning (#154). The probe uses the system's C compiler, or
-   `cl` on Windows, so a Windows job enters the MSVC developer environment first.
+4. It compiles a probe through `pace-cc` until `pace-kv` answered three in a row, a hit or a miss, for up to two
+   minutes, and logs the wait (`scripts/wait-for-pace.sh`). One answer is not enough: at the first hit `pace-kv`
+   answers, then reads the rest of the store into memory, and serves nothing until that is done. The configure's
+   single probe (a 2-second exchange, capped at 10 seconds) then finds no cache, and the build compiles uncached. That
+   this is the cause is likely, not proven: of twelve jobs with a restored store (runs 52686781985 and 52903658957),
+   the nine whose step 4, then content with one answer, had it after 0 s all failed the configure's probe 5 to 8
+   seconds later ("fetch exchange failed"), as the builds 163053986660 and 163786674043 did. The three that waited 2
+   seconds or longer passed it. The probe uses the system's C compiler, or `cl` on Windows, so a Windows job enters
+   the MSVC developer environment first.
 
 The configure's `cmake/portable/CompileCache.cmake` then finds the daemon answering and compiles
 through `pace-cc` (docs/compile-cache.md).

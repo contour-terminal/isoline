@@ -401,7 +401,9 @@ TEST_CASE("Contracts.constraintsOfDeriveEachEntry")
     using namespace machine::contract;
     using enum machine::OperandRole;
     auto const host = x64::SystemVConvention;
-    auto const contract = machine::PseudoContract {
+    // Constants, for MSVC 19.44: it takes an immediate function's call in an aggregate's initializer in a
+    // constant initializer or an immediate function only.
+    constexpr auto Contract = machine::PseudoContract {
         .operands = { notRead(),
                       arguments(machine::HostConvention, machine::RegisterFiles::Integer),
                       clobber(),
@@ -409,8 +411,8 @@ TEST_CASE("Contracts.constraintsOfDeriveEachEntry")
                               machine::RegisterFiles::IntegerThenFloat) },
         .clobbers = clobbersOf(machine::HostConvention)
     };
-    CHECK(machine::isWellFormed(contract));
-    auto const derived = machine::constraintsOf(contract, host);
+    CHECK(machine::isWellFormed(Contract));
+    auto const derived = machine::constraintsOf(Contract, host);
     auto const internal = x64::WasmInternalConvention;
     REQUIRE(derived.count
             == 1 + host.integerArguments.size() + 1 + internal.integerResults.size()
@@ -422,19 +424,38 @@ TEST_CASE("Contracts.constraintsOfDeriveEachEntry")
     CHECK(derived.rows[clobberAt + 1].fixed == internal.integerResults[0].number);
     CHECK(derived.rows[clobberAt + 1].role == Def);
     CHECK(derived.rows[derived.count - 1].registerClass == machine::RegisterClass::Float);
-    auto const windows = machine::constraintsOf(contract, x64::Windows64Convention);
+    auto const windows = machine::constraintsOf(Contract, x64::Windows64Convention);
     CHECK(windows.rows[1].fixed == x64::Windows64Convention.integerArguments[0].number);
     // Without its clobber position, or with a stub operand past a run, it is no contract.
-    CHECK_FALSE(machine::isWellFormed(machine::PseudoContract {
-        .operands = { notRead() }, .clobbers = clobbersOf(machine::HostConvention) }));
-    CHECK_FALSE(machine::isWellFormed(machine::PseudoContract {
+    constexpr auto WithoutClobber =
+        machine::PseudoContract { .operands = { notRead() },
+                                  .clobbers = clobbersOf(machine::HostConvention) };
+    CHECK_FALSE(machine::isWellFormed(WithoutClobber));
+    constexpr auto StubPastARun = machine::PseudoContract {
         .operands = { arguments(machine::HostConvention, machine::RegisterFiles::Integer), notRead() },
-        .stubs = stubOperand(1) }));
+        .stubs = stubOperand(1)
+    };
+    CHECK_FALSE(machine::isWellFormed(StubPastARun));
     CHECK(
         calls({ isoline::compiler::RuntimeStub::PollSlow }).calls(isoline::compiler::RuntimeStub::PollSlow));
     CHECK_FALSE(noStubs().calls(isoline::compiler::RuntimeStub::PollSlow));
     CHECK(machine::ContractRecords { ContractRecord::Safepoint }.contains(ContractRecord::Safepoint));
     CHECK(machine::ContractRecords {}.empty());
+}
+
+TEST_CASE("Contracts.anOperandListKeepsItsEntriesInOrder")
+{
+    // The tables' lists are constants. This one is made at run time, for the coverage report too: it counts a
+    // constructor that only constants use as uncovered, even a consteval one.
+    using namespace machine::contract;
+    using enum machine::OperandRole;
+    for (auto const role: { Use, Def })
+    {
+        auto const operands = machine::ContractOperands { general(role), lowFloat(role) };
+        REQUIRE(operands.view().size() == 2);
+        CHECK(operands.view()[0].constraint == general(role).constraint);
+        CHECK(operands.view()[1].constraint == lowFloat(role).constraint);
+    }
 }
 
 TEST_CASE("Contracts.namesAreEveryEnumeratorInOrder")

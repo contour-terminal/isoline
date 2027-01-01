@@ -227,6 +227,8 @@ if(isolinePicTwinsWanted)
         set(isolinePicTwinOptions -fno-semantic-interposition)
     endif()
     isoline_pic_twins(${isolineCoreCompiledClosure} EXTRA_OPTIONS ${isolinePicTwinOptions})
+    # The twin compiles isoline_core's heavy sources again (cmake/IsolineCompilePool.cmake).
+    isoline_pool_heavy_compiles(isoline_core_pic "${PROJECT_SOURCE_DIR}/src/isoline")
     set(isolineSharedCore isoline_wit_component_pic isoline_wasi_http_pic)
     foreach(original IN LISTS isolineCoreCompiledClosure)
         list(APPEND isolinePicTwinPairs "${original}=${original}_pic")

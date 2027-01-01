@@ -90,6 +90,12 @@ class FakeHost:
         return self._emulator
 
 
+def hostEnvironment():
+    """This process's environment without LLVM_PROFILE_FILE, which the coverage preset sets for every test: in a
+    campaign's command it marks a coverage replay."""
+    return {name: value for name, value in os.environ.items() if name != "LLVM_PROFILE_FILE"}
+
+
 class FakeRunner:
     """Records each command, which prints @p output (a fork-mode status line) and takes the wall time its
     -max_total_time asks for, or @p wallSeconds; @p effect(command) does what else the process would and returns its
@@ -274,7 +280,7 @@ class Workspace(unittest.TestCase):
         return campaign.Campaign(campaign.Config(source=source, out=out or self.out, corpora=self.corpora,
                                                  rows=ROWS, kinds=KINDS, policy=policy, runId=runId,
                                                  findingKey=findingKey,
-                                                 environment=dict(os.environ) if environment is None else environment),
+                                                 environment=hostEnvironment() if environment is None else environment),
                                  runner=runner, clock=FakeClock(), git=git or FakeGit(),
                                  sealer=sealer or XorSealer(), host=host or FakeHost(), stdout=self.stdout)
 

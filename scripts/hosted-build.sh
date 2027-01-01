@@ -19,7 +19,8 @@
 # With --make-room, and no command, the script only removes the preinstalled trees, waits until they are gone, and logs
 # the room before and after: for a job that unpacks a build tree rather than making one. Elsewhere it does nothing.
 #
-# ISOLINE_HOSTED_ROOT, a test's, stands in for / where files are removed and for the cgroup, and turns the swap off.
+# ISOLINE_HOSTED_ROOT, a test's, stands in for / where files are removed and for the cgroup, and for the cgroup's limit
+# where it holds a proc/meminfo; it also turns the swap off.
 
 set -u
 
@@ -54,6 +55,7 @@ unused='/usr/share/dotnet
 swapFile=/mnt/isoline.swap
 swapSize=8G
 reserveMib=2048 # the memory the build's cgroup leaves the runner, its agent and the system
+floorMib=4096   # the least the cgroup's limit is, however little is available: less only sends one compile to the swap
 interval="${ISOLINE_HOSTED_INTERVAL:-30}" # seconds between two lines of the log
 root="${ISOLINE_HOSTED_ROOT:-}"
 checksPerLine=6 # with --tests, how often the disk is looked at between two lines: a test can write gigabytes in seconds
@@ -128,11 +130,15 @@ addSwap() {
         asRoot mkswap "$swapFile" > /dev/null && asRoot swapon "$swapFile"
 }
 
-# Makes the build's cgroup (v2), @p 1, with all the machine's memory but the reserve.
+# Makes the build's cgroup (v2), @p 1, with the memory available now but the reserve. Not all the machine's: what runs
+# already, the compile cache's daemon above all, is outside the cgroup. A limit the build cannot reach before the
+# machine runs out neither sends the build's memory to the swap nor protects the runner.
 makeCgroup() {
-    local totalKib
-    totalKib=$(awk '$1 == "MemTotal:" { print $2 }' /proc/meminfo)
-    asRoot mkdir -p "$1" && echo "$((totalKib - reserveMib * 1024))K" | asRoot tee "$1/memory.max" > /dev/null
+    local meminfo=/proc/meminfo limitKib
+    if [ -n "$root" ] && [ -f "$root/proc/meminfo" ]; then meminfo="$root/proc/meminfo"; fi
+    limitKib=$(($(awk '$1 == "MemAvailable:" { print $2 }' "$meminfo") - reserveMib * 1024))
+    if [ "$limitKib" -lt $((floorMib * 1024)) ]; then limitKib=$((floorMib * 1024)); fi
+    asRoot mkdir -p "$1" && echo "${limitKib}K" | asRoot tee "$1/memory.max" > /dev/null
 }
 
 # Runs the command in the build's cgroup, if it has one, behind every other process. A subshell: it moves itself, and

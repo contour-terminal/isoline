@@ -7,15 +7,19 @@
 #include <functional>
 #include <memory>
 #include <optional>
+#include <span>
 #include <string>
 #include <string_view>
 #include <utility>
 
 #include <isoline/dwarf/DebugInfo.hpp>
 #include <isoline/dwarf/Expression.hpp>
+#include <isoline/symbols/detail/CompleteTypes.hpp>
 #include <isoline/symbols/detail/DwarfValue.hpp>
+#include <isoline/symbols/detail/FunctionIndex.hpp>
 #include <isoline/symbols/detail/Names.hpp>
 #include <isoline/symbols/detail/Place.hpp>
+#include <isoline/symbols/detail/ReadMeter.hpp>
 #include <isoline/symbols/detail/Type.hpp>
 #include <isoline/symbols/testing/Description.hpp>
 #include <isoline/symbols/testing/FakeGuest.hpp>
@@ -27,17 +31,46 @@ namespace isoline::symbols::testing
 class Stopped
 {
   public:
-    /// @param description The types. It must outlive this object.
-    explicit Stopped(Description& description): info { description.open() }
+    /// Whether the other units are asked for a type that a unit only declares.
+    enum class OtherUnits : uint8_t
     {
+        Unread,
+        Asked,
+    };
+
+    /// @param description The types. It must outlive this object.
+    /// @param others Whether what one unit declares is completed from the others.
+    explicit Stopped(Description& description, OtherUnits others = OtherUnits::Unread):
+        info { description.open() }
+    {
+        if (others == OtherUnits::Asked)
+        {
+            constexpr auto Enough = uint64_t { 1 } << 20U;
+            index = detail::FunctionIndex::of(info, detail::ReadMeter { info.counters(), Enough }, Enough);
+            complete.emplace(
+                info,
+                names,
+                [this](std::span<std::string_view const> path) {
+                    return detail::NamedPlaces { .places = index->types(path),
+                                                 .extent = detail::SearchExtent::Whole };
+                },
+                [this](std::string_view name, uint64_t place) { return index->scopeOfType(name, place); });
+        }
         context = std::make_shared<detail::ValueContext const>(detail::ValueContext {
-            .types = detail::Types { names },
+            .types = detail::Types { names, complete.has_value() ? &*complete : nullptr },
             .guest = guest,
             .functionName = [](uint64_t address) -> std::optional<std::string> {
                 return address == 0x100 ? std::optional<std::string> { "Point::length" } : std::nullopt;
             },
         });
     }
+
+    /// The values and what completes their types keep the addresses of its members.
+    Stopped(Stopped const&) = delete;
+    Stopped(Stopped&&) = delete;
+    Stopped& operator=(Stopped const&) = delete;
+    Stopped& operator=(Stopped&&) = delete;
+    ~Stopped() = default;
 
     /// The type at a place.
     [[nodiscard]] detail::Type type(uint32_t place) const
@@ -71,6 +104,8 @@ class Stopped
     dwarf::DebugInfo info;
     FakeGuest guest;
     detail::Names names;
+    std::optional<detail::FunctionIndex> index;    ///< Over all units, where they are asked.
+    std::optional<detail::CompleteTypes> complete; ///< The same.
     std::shared_ptr<detail::ValueContext const> context;
 };
 

@@ -52,32 +52,36 @@ function(isoline_links_at_once memoryMib result)
     set(${result} ${links} PARENT_SCOPE)
 endfunction()
 
-## @brief Puts every link of the build into a Ninja pool of isoline_links_at_once() jobs, sized by the machine's
-## memory within the cgroup's limit and ISOLINE_MEMORY_LIMIT_BYTES, the environment's: a self-hosted runner slot's,
-## whose container need not show its cgroup's (.github/runner/host/isoline-runner-supervise). Does nothing where the
-## caller chose job pools (CMAKE_JOB_POOLS, CMAKE_JOB_POOL_LINK), with a generator that has none, and on another
-## system than Linux, whose linkers take less. A macro: CMAKE_JOB_POOL_LINK is the including directory's.
+## @brief Sets @p result to the memory this build may use, in MiB: the machine's, within the cgroup's limit and
+## ISOLINE_MEMORY_LIMIT_BYTES, the environment's: a self-hosted runner slot's, whose container need not show its
+## cgroup's (.github/runner/host/isoline-runner-supervise).
+function(isoline_build_memory result)
+    cmake_host_system_information(RESULT memory QUERY TOTAL_PHYSICAL_MEMORY)
+    set(limits "$ENV{ISOLINE_MEMORY_LIMIT_BYTES}")
+    foreach(file IN LISTS ISOLINE_CGROUP_LIMIT_FILES)
+        if(EXISTS "${file}")
+            file(READ "${file}" limit)
+            string(STRIP "${limit}" limit)
+            list(APPEND limits "${limit}")
+        endif()
+    endforeach()
+    isoline_memory_within("${memory}" memory ${limits})
+    set(${result} ${memory} PARENT_SCOPE)
+endfunction()
+
+## @brief Puts every link of the build into a Ninja pool of isoline_links_at_once() jobs, sized by
+## isoline_build_memory(). Does nothing where the caller chose job pools (CMAKE_JOB_POOLS, CMAKE_JOB_POOL_LINK), with
+## a generator that has none, and on another system than Linux, whose linkers take less. A macro: CMAKE_JOB_POOL_LINK
+## is the including directory's.
 macro(isoline_apply_link_pool)
     if(CMAKE_GENERATOR MATCHES "Ninja" AND CMAKE_HOST_SYSTEM_NAME STREQUAL "Linux"
        AND NOT DEFINED CMAKE_JOB_POOLS AND NOT DEFINED CMAKE_JOB_POOL_LINK)
-        cmake_host_system_information(RESULT _isolineMemory QUERY TOTAL_PHYSICAL_MEMORY)
-        set(_isolineLimits "$ENV{ISOLINE_MEMORY_LIMIT_BYTES}")
-        foreach(_isolineFile IN LISTS ISOLINE_CGROUP_LIMIT_FILES)
-            if(EXISTS "${_isolineFile}")
-                file(READ "${_isolineFile}" _isolineLimit)
-                string(STRIP "${_isolineLimit}" _isolineLimit)
-                list(APPEND _isolineLimits "${_isolineLimit}")
-            endif()
-        endforeach()
-        isoline_memory_within("${_isolineMemory}" _isolineMemory ${_isolineLimits})
+        isoline_build_memory(_isolineMemory)
         isoline_links_at_once("${_isolineMemory}" _isolineLinks)
         set_property(GLOBAL APPEND PROPERTY JOB_POOLS "isoline_link=${_isolineLinks}")
         set(CMAKE_JOB_POOL_LINK isoline_link)
         message(STATUS "[isoline] Links at once: ${_isolineLinks} (${_isolineMemory} MiB of memory)")
         unset(_isolineLinks)
         unset(_isolineMemory)
-        unset(_isolineLimits)
-        unset(_isolineLimit)
-        unset(_isolineFile)
     endif()
 endmacro()
