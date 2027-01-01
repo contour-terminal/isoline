@@ -58,6 +58,15 @@ class RequestWatchdog
     /// disarmed is ignored.
     void disarm(uint64_t ticket) noexcept;
 
+    /// Lets no store hold the loop's thread past @p end: one whose turn runs then, or later, and has taken at
+    /// least MinimumStall, is interrupted, whatever its deadline. Nothing on the loop could end it. A store
+    /// that waits, or whose turn is shorter, is left to endNow(). An earlier end stands. Any thread.
+    /// @param end When, by the clock.
+    void endAt(core::platform::SteadyTimePoint end) noexcept;
+
+    /// Ends every store: those armed are interrupted before it returns, one armed later at once. Any thread.
+    void endNow() noexcept;
+
     /// A turn of @p ticket's store begins: it holds the loop's thread until turnEnded(), and every other
     /// store's deadline stops meanwhile. Turns do not overlap (the stores share one thread); a later one
     /// replaces an earlier one that did not end.
@@ -75,9 +84,15 @@ class RequestWatchdog
     /// The interrupts it made.
     [[nodiscard]] std::size_t fired() const;
 
+    /// Those of them endAt() or endNow() made, their stores' own deadlines not reached.
+    [[nodiscard]] std::size_t ended() const;
+
   private:
     /// The thread's body: waits, interrupts what is due, until stopped.
     void watch();
+
+    /// Interrupts what is due. Precondition: the caller holds the mutex.
+    void interruptDue() noexcept;
 
     /// One armed deadline.
     struct Armed
@@ -99,7 +114,10 @@ class RequestWatchdog
     std::map<uint64_t, Armed> _armed;
     std::optional<Turn> _turn;
     uint64_t _lastTicket = 0;
+    std::optional<core::platform::SteadyTimePoint> _end; ///< endAt()'s.
+    bool _isEnded = false;                               ///< Whether endNow() was called.
     std::size_t _fired = 0;
+    std::size_t _ended = 0;
     bool _isStopping = false;
     std::thread _thread;
 };

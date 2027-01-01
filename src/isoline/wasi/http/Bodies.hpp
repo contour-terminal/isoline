@@ -12,6 +12,7 @@
 
 #include <core/async/AsyncQueue.hpp>
 #include <core/async/Task.hpp>
+#include <core/async/WhenAny.hpp>
 #include <core/http/Body.hpp>
 #include <core/net/EventLoop.hpp>
 
@@ -21,6 +22,8 @@
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <tuple>
+#include <utility>
 #include <variant>
 #include <vector>
 
@@ -197,6 +200,49 @@ class GuestBodySource final: public core::http::IBodySource
     uint64_t _sent = 0;
 };
 
+/// Cuts off the reads of an incoming body, which wait for a peer that may never send: core::http's
+/// IBodyReader has no cancel, but a read ends once its flow is asked to stop. On the loop's thread.
+class BodyCutOff
+{
+  public:
+    /// @param loop The loop the reads run on.
+    explicit BodyCutOff(core::net::EventLoop& loop):
+        _wakes { loop, core::async::AsyncQueueOptions { .capacity = 1 } }
+    {
+    }
+
+    /// Ends the read that waits, on the loop's next turns, and every later one at once.
+    void cut() noexcept { _wakes.close(); }
+
+    /// Runs @p read, one at a time, until it ends or is cut off; none of it is left then. A read cut off
+    /// leaves its connection unusable: the reader is to be let go.
+    /// @return What it read, or nothing: it was cut off.
+    template <typename T>
+    [[nodiscard]] core::async::Task<std::optional<T>> orCut(core::async::Task<T> read)
+    {
+        auto result = std::optional<T> {};
+        if (_wakes.isClosed())
+            co_return result;
+        std::ignore = co_await core::async::whenAny(readInto(std::move(read), &result), untilWoken());
+        co_return result;
+    }
+
+  private:
+    /// Runs @p read into @p result, then wakes untilWoken(): the race's end alone would end that by an
+    /// exception, once a chunk.
+    template <typename T>
+    [[nodiscard]] core::async::Task<void> readInto(core::async::Task<T> read, std::optional<T>* result)
+    {
+        result->emplace(co_await std::move(read));
+        std::ignore = _wakes.push(uint8_t { 1 });
+    }
+
+    /// Completes once the read ended, or was cut off.
+    [[nodiscard]] core::async::Task<void> untilWoken() { std::ignore = co_await _wakes.pop(); }
+
+    core::async::AsyncQueue<uint8_t> _wakes; ///< The read's end; closed: cut off.
+};
+
 /// An incoming body as a body source (D9: a middleware forwards the request it was handed, or the response it
 /// received): chunked, its trailers the reader's, a chunk of at most @p maxChunk bytes at a time.
 class IncomingBodySource final: public core::http::IBodySource
@@ -267,13 +313,15 @@ class IncomingTrailersState
 
 /// core::http's body reader as a pump source: one read per demand, and at its end the trailers, which
 /// resolve @p trailers (an error does too). Dropped before the end (the guest dropped the stream), it
-/// resolves them with `internal-error`.
+/// resolves them with `internal-error`, and a read that waits for the peer ends then.
 class BodyReaderSource final: public IByteSource<ErrorCode>
 {
   public:
+    /// @param loop The loop it is read on.
     /// @param reader The body (its share).
     /// @param trailers Where its trailers go.
-    BodyReaderSource(std::shared_ptr<core::http::IBodyReader> reader,
+    BodyReaderSource(core::net::EventLoop& loop,
+                     std::shared_ptr<core::http::IBodyReader> reader,
                      std::shared_ptr<IncomingTrailersState> trailers);
     ~BodyReaderSource() override;
     BodyReaderSource(BodyReaderSource const&) = delete;
@@ -283,13 +331,12 @@ class BodyReaderSource final: public IByteSource<ErrorCode>
 
     [[nodiscard]] core::async::Task<std::expected<ByteChunk, ErrorCode>> read(std::size_t maxBytes) override;
     void unread(std::vector<std::byte> bytes) noexcept override;
-    /// Nothing: core::http's IBodyReader has no cancel, so a waiting read ends by the connection's own
-    /// deadline (HttpLimits) or the peer, as standard input's does.
-    void abandon() noexcept override {} // uncovered(read-abandoned-in-flight)
+    void abandon() noexcept override { _cutOff.cut(); }
 
   private:
     std::shared_ptr<core::http::IBodyReader> _reader;
     std::shared_ptr<IncomingTrailersState> _trailers;
+    BodyCutOff _cutOff;
 };
 
 /// What `consume-body` hands the guest.

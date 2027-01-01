@@ -482,8 +482,7 @@ namespace
             _isSleepOver { &isSleepOver },
             _engine { debugEngine() },
             // What `isoline debug` loads a command with.
-            _config { .features = cli::componentFeaturesFor(cli::ComponentHosting::Command),
-                      .debugger = &debugger },
+            _config { .features = cli::admittedComponentFeatures(), .debugger = &debugger },
             _component { loaded(row) },
             _output { _wasi.eventLoop(), output, _rooms }
         {

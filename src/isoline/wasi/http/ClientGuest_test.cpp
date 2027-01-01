@@ -12,6 +12,7 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -23,6 +24,7 @@
 #include <isoline/wasi/WasiContext.hpp>
 #include <isoline/wasi/http/testing/ClientWorld.hpp>
 #include <isoline/wasi/http/testing/HttpClientGuest.hpp>
+#include <isoline/wasi/http/testing/StalledServer.hpp>
 #include <isoline/wasi/testing/WasiGuest.hpp>
 
 using namespace isoline::wasi::http;
@@ -32,6 +34,7 @@ using isoline::wasi::http::testing::HttpClientGuest;
 using isoline::wasi::http::testing::HttpErrorBit;
 using isoline::wasi::http::testing::policyOf;
 using isoline::wasi::http::testing::Reply;
+using isoline::wasi::http::testing::StalledServer;
 using isoline::wasi::http::testing::TestServer;
 using isoline::wasi::testing::CallEnd;
 using isoline::wasi::testing::DrivenCall;
@@ -75,8 +78,8 @@ class HttpGuest
         _store.reset();
     }
 
-    /// Calls @p name with the arguments @p build writes, and drives it until it returns: its u32.
-    [[nodiscard]] uint32_t call(
+    /// Calls @p name with the arguments @p build writes, which drive() then moves on.
+    void start(
         std::string_view name,
         std::function<void(isoline::component::canonical::ValueBuilder&)> const& build =
             [](isoline::component::canonical::ValueBuilder&) {})
@@ -92,6 +95,15 @@ class HttpGuest
         if (!pending)
             FAIL(pending.error().message());
         _pending.emplace(std::move(*pending));
+    }
+
+    /// Calls @p name with the arguments @p build writes, and drives it until it returns: its u32.
+    [[nodiscard]] uint32_t call(
+        std::string_view name,
+        std::function<void(isoline::component::canonical::ValueBuilder&)> const& build =
+            [](isoline::component::canonical::ValueBuilder&) {})
+    {
+        start(name, build);
         auto const deadline = std::chrono::steady_clock::now() + ClientDeadline;
         auto driven = drive();
         while (driven.end == CallEnd::Blocked && std::chrono::steady_clock::now() < deadline)
@@ -113,7 +125,6 @@ class HttpGuest
         });
     }
 
-  private:
     /// Turns the store and the loop until neither moves; how the call stands then.
     [[nodiscard]] DrivenCall drive()
     {
@@ -141,6 +152,7 @@ class HttpGuest
         return DrivenCall { .end = CallEnd::Returned, .value = results->root(0).scalar<uint32_t>() };
     }
 
+  private:
     ClientWorld* _world;
     api::testing::ApiHarness _harness {};
     api::Linker _linker { api::ComponentConfig {} };
@@ -201,4 +213,29 @@ TEST_CASE("ClientGuest.deniedDestinationResolvesBodyResult")
     CHECK(server.accepts == 0);
     // The request's result future carries the same error.
     CHECK(guest.call("body-result") == (1 | (caseIndexOf<ErrorCode>("destination-IP-prohibited") << 8)));
+}
+
+// A store that goes while its guest reads a body takes the read with it: the wait for a silent server ends,
+// and its connection is closed, long before the read's own deadline (600 s).
+TEST_CASE("ClientGuest.aReadOfAStalledBodyEndsWithTheStore")
+{
+    auto world = ClientWorld {};
+    auto const server = StalledServer { world.loop, StalledServer::InBody };
+    auto const turnUntil = [&world](std::chrono::milliseconds limit, auto const& done) {
+        auto const deadline = std::chrono::steady_clock::now() + limit;
+        while (!done() && std::chrono::steady_clock::now() < deadline)
+            std::ignore = world.loop.runOnce(std::chrono::milliseconds { 5 });
+        return done();
+    };
+    {
+        auto guest = HttpGuest { world };
+        REQUIRE(guest.post(server.authority(), 10) == 200);
+        guest.start("body");
+        // It takes what the server sent, and waits for more.
+        std::ignore = turnUntil(std::chrono::milliseconds { 100 },
+                                [&guest] { return guest.drive().end != CallEnd::Blocked; });
+        REQUIRE(guest.drive().end == CallEnd::Blocked);
+        CHECK(server.ended() == 0);
+    }
+    CHECK(turnUntil(std::chrono::seconds { 2 }, [&server] { return server.ended() == 1; }));
 }

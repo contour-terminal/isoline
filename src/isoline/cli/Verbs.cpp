@@ -207,7 +207,7 @@ namespace
             auto validator = component::api::EngineCoreModuleValidator { engine };
             // What `isoline run` runs, `isoline compile` takes.
             auto const config = component::api::ComponentConfig {
-                .features = componentFeaturesFor(ComponentHosting::Command),
+                .features = admittedComponentFeatures(),
                 .limits = component::ComponentLimits { .maxComponentBytes = context.limits.maxModuleBytes }
             };
             if (auto const loaded =

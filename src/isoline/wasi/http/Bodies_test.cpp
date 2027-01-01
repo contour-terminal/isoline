@@ -3,6 +3,7 @@
 // a core::http connection onto an in-memory socket and read back by one; an incoming body pumped to the guest
 // on demand only; and the headers that outlive their message.
 
+#include <core/async/AsyncQueue.hpp>
 #include <core/async/Task.hpp>
 #include <core/http/Connection.hpp>
 #include <core/http/Framing.hpp>
@@ -375,7 +376,7 @@ TEST_CASE("Bodies.consumeIncomingWithTrailers")
     REQUIRE(trailerFields.append("t", "v").has_value());
     auto reader = std::make_shared<ScriptedReader>("hello", trailerFields);
     auto trailers = std::make_shared<IncomingTrailersState>();
-    auto source = BodyReaderSource { reader, trailers };
+    auto source = BodyReaderSource { loop, reader, trailers };
     auto body = std::string {};
     auto ended = false;
     loop.spawn([](BodyReaderSource* source, std::string* body, bool* ended) -> core::async::Task<void> {
@@ -436,7 +437,7 @@ TEST_CASE("Bodies.neverReadIsBounded")
     auto reader = std::make_shared<EndlessReader>();
     auto trailers = std::make_shared<IncomingTrailersState>();
     auto made = isoline::wasi::pumpToGuest<ErrorCode>(
-        rig.store(), loop, std::make_shared<BodyReaderSource>(reader, trailers), 1024);
+        rig.store(), loop, std::make_shared<BodyReaderSource>(loop, reader, trailers), 1024);
     REQUIRE(made.has_value());
     auto pumped = std::optional<isoline::wasi::GuestReadable<ErrorCode>> { std::move(*made) };
     loop.drain();
@@ -554,6 +555,11 @@ TEST_CASE("Bodies.pendingResultAssignedOverResolvesTheOld")
     CHECK(old->peek().value().has_value());
     CHECK_FALSE(next->peek().has_value());
     CHECK(pending.take() == next);
+    // Its state taken, it has none to resolve when it is assigned over again.
+    auto last = std::make_shared<BodyResultState>();
+    pending = PendingBodyResult { last };
+    CHECK_FALSE(next->peek().has_value());
+    CHECK_FALSE(last->peek().has_value());
 }
 
 TEST_CASE("Bodies.incomingTrailersFailure")
@@ -561,7 +567,7 @@ TEST_CASE("Bodies.incomingTrailersFailure")
     auto clock = core::platform::ManualClock {};
     auto loop = core::net::testing::TestLoop { clock };
     auto trailers = std::make_shared<IncomingTrailersState>();
-    auto source = BodyReaderSource { std::make_shared<TrailerlessReader>(), trailers };
+    auto source = BodyReaderSource { loop, std::make_shared<TrailerlessReader>(), trailers };
     // What the guest left unread goes with its stream.
     source.unread(chunkOf("left"));
     auto ended = false;
@@ -593,4 +599,54 @@ TEST_CASE("Bodies.guestTrailersGone")
     REQUIRE(trailers.has_value());
     REQUIRE_FALSE(trailers->has_value());
     CHECK(trailers->error().code == core::http::HttpErrorCode::InternalError);
+}
+
+// A body cut off before anything read it: no read starts, so none waits for the peer.
+TEST_CASE("Bodies.cutOffBeforeTheFirstRead")
+{
+    auto wire = Wire {};
+    auto cutOff = BodyCutOff { wire.loop };
+    auto reads = 0;
+    auto ended = 0;
+    cutOff.cut();
+    wire.loop.spawn([](BodyCutOff* cutOff, int* reads, int* ended) -> core::async::Task<void> {
+        auto const read = [](int* reads) -> core::async::Task<int> {
+            co_return ++*reads;
+        };
+        auto const result = co_await cutOff->orCut(read(reads));
+        CHECK_FALSE(result.has_value());
+        ++*ended;
+    }(&cutOff, &reads, &ended));
+    wire.loop.drain();
+    CHECK(ended == 1);
+    CHECK(reads == 0);
+}
+
+// A read that finished in the turn of the cut keeps its chunk; the next one is cut off.
+TEST_CASE("Bodies.cutOffKeepsAFinishedRead")
+{
+    auto wire = Wire {};
+    auto cutOff = BodyCutOff { wire.loop };
+    auto peer = core::async::AsyncQueue<int> { wire.loop, core::async::AsyncQueueOptions { .capacity = 1 } };
+    auto results = std::vector<std::optional<int>> {};
+    wire.loop.spawn([](BodyCutOff* cutOff,
+                       core::async::AsyncQueue<int>* peer,
+                       std::vector<std::optional<int>>* results) -> core::async::Task<void> {
+        auto const read = [](core::async::AsyncQueue<int>* peer) -> core::async::Task<int> {
+            auto const chunk = co_await peer->pop();
+            co_return chunk.value_or(0);
+        };
+        while (results->empty() || results->back().has_value())
+        {
+            auto const result = co_await cutOff->orCut(read(peer));
+            results->push_back(result);
+        }
+    }(&cutOff, &peer, &results));
+    wire.loop.drain();
+    REQUIRE(results.empty());
+    // Both before the loop turns again: the read's end, then the cut.
+    CHECK(peer.push(7).admission == core::async::AsyncQueueAdmission::Accepted);
+    cutOff.cut();
+    wire.loop.drain();
+    CHECK(results == std::vector<std::optional<int>> { 7, std::nullopt });
 }

@@ -137,10 +137,10 @@ found), and runs nothing; as components are not cached yet, it warms nothing for
 per line.
 
 A component may have threads of its own, the component model's threading built-ins (`thread.new-indirect` and
-the others): `run` and `debug` take it. `serve` refuses it, as it refuses every proposal it does not admit: its
-instances answer the network and are kept alive. The run ends with the result of the component's `run`: threads that
-still have work then do not finish it. What they would have printed is missing, a trap they would have come to is not
-reported, and a breakpoint there is not reached. A program that needs their work waits for them before it returns.
+the others); what `serve` does with them is told [there](#threads-in-a-service). The run ends with the result of the
+component's `run`: threads that still have work then do not finish it. What they would have printed is missing, a trap
+they would have come to is not reported, and a breakpoint there is not reached. A program that needs their work waits
+for them before it returns.
 
 The component's exit status passes through: `exit(ok)` is 0, `exit(err)` 1, `exit-with-code(n)` n, `run`
 returning `ok` 0 and `err` 1, unchanged even in the tool's band of 125 to 127 (see [Exit status](#exit-status)). A
@@ -204,9 +204,33 @@ that runs there: past either, the store is interrupted. A deadline counts only t
 while one store holds the loop's thread for 10 ms or more, the other stores' deadlines stand still.
 
 SIGINT or SIGTERM (Ctrl-C, Ctrl-Break or a closed console on Windows) stops the serve: it stops accepting, closes
-idle keep-alive connections at once, lets the requests in flight finish within `--drain-timeout`, each connection
-closed once its response is written, closes what remains and interrupts their stores, writes the call log and
-exits 0, saying so on standard error.
+idle keep-alive connections at once and gives what is in flight `--drain-timeout` to finish: the requests, those that
+still wait for a store among them, and the stores that run on after their response. A connection closes once its
+response is written. At the timeout the serve closes the connections left, refuses the requests that still wait and
+interrupts the stores left, whatever deadline or grace they had. Only a guest that holds the serve's one thread at that
+moment is interrupted first, as nothing else can run until it is. A response that a proxy forwards ends with its store:
+the serve does not wait for the server it comes from, and closes that connection. Once all are gone it writes the call
+log and exits 0, saying so on standard error.
+
+The stop is heard on the serve's one loop thread. A guest that is spinning when it comes delays it until that guest's own
+request deadline or grace interrupts it, and the drain timeout counts from there.
+
+### Threads in a service
+
+A service's component may start threads of its own (`thread.new-indirect`). They belong to the request that started
+them:
+
+- **How many.** A request has at most 16 threads at once, the one its `handle` runs on among them: a handler may have
+  15 others, whether they run, wait or were never started. A thread that ended makes room for another. One more traps,
+  and the request is answered 500 (or its connection aborted, after the response head).
+- **After the response.** Threads may go on for `--post-response-grace` once the response's body has ended. The store
+  goes as soon as the last of them ends, or else when the grace is over: whatever a thread is doing or waiting for
+  then is cut off, without a word. A service that needs a thread's work waits for it before it ends the response. An
+  answer without a body of the guest's (an error, a 500) has no grace.
+- **A thread that spins** without yielding is ended by `--request-timeout` before the response has ended, and by the
+  grace after it. Until then no other request is served, as the serve has one thread for them all.
+- **A trap** in any thread is the request's: a 500 before the response head, an aborted connection after it.
+- **Between requests** nothing is shared: each has a store and an instance of its own.
 
 How the request arrives differs per OS (core-cpp's `core::net::makeTerminationRequests`, set up before anything
 else, so a request that arrives while the component loads is kept):

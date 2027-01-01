@@ -4,14 +4,13 @@
 #include <core/async/Task.hpp>
 #include <core/net/EventLoop.hpp>
 
-#include <algorithm>
 #include <array>
 #include <chrono>
 #include <cstdint>
 #include <deque>
-#include <memory>
+#include <optional>
 #include <string_view>
-#include <vector>
+#include <utility>
 
 #include <isoline/api/Engine.hpp>
 #include <isoline/component/Limits.hpp>
@@ -74,13 +73,6 @@ void applyServeLimits(component::ComponentLimits& component, api::EngineConfig& 
                                            api::EngineConfig const& engine,
                                            wasi::WasiLimits const& wasi) noexcept;
 
-/// What admission decided for a request.
-enum class Admission : uint8_t
-{
-    Refused = 0, ///< No room, and the queue is full or the wait ran out: answered 503.
-    Admitted,    ///< Its store may be made; release() once it is gone.
-};
-
 /// How many requests `serve` lets have a store at once, and how many may wait for one.
 struct AdmissionBounds
 {
@@ -91,9 +83,31 @@ struct AdmissionBounds
     std::chrono::milliseconds maxWait { 10'000 }; ///< The longest a request waits in the queue.
 };
 
+class ServeAdmission;
+
+/// The slot of an admitted request, released when this goes: held until its store is gone.
+class AdmissionSlot
+{
+  public:
+    AdmissionSlot(AdmissionSlot const&) = delete;
+    AdmissionSlot& operator=(AdmissionSlot const&) = delete;
+    /// Takes @p other's slot over: that holds none any more.
+    AdmissionSlot(AdmissionSlot&& other) noexcept: _admission { std::exchange(other._admission, nullptr) } {}
+    AdmissionSlot& operator=(AdmissionSlot&&) = delete;
+    ~AdmissionSlot();
+
+  private:
+    friend class ServeAdmission;
+
+    /// Takes a slot of @p admission, which outlives this.
+    explicit AdmissionSlot(ServeAdmission& admission) noexcept;
+
+    ServeAdmission* _admission; ///< Where it is released; null: moved from.
+};
+
 /// Admits requests to a store: while fewer than the concurrency cap hold one and their worst case fits the
 /// memory budget; else into a FIFO queue up to its bound, each waiting at most maxWait; else refused. A
-/// request holds its slot until its store is destroyed (release()). On the loop's thread.
+/// request holds its slot (AdmissionSlot) until its store is destroyed. On the loop's thread.
 class ServeAdmission
 {
   public:
@@ -106,11 +120,16 @@ class ServeAdmission
     [[nodiscard]] uint32_t slots() const noexcept { return _slots; }
 
     /// Admits a request, waiting in the queue if it must.
-    /// @return Admitted (the caller release()s once its store is gone), or Refused.
-    [[nodiscard]] core::async::Task<Admission> admit();
+    /// @return Its slot; none: there is no room, and the queue is full or the wait ran out (answered 503).
+    [[nodiscard]] core::async::Task<std::optional<AdmissionSlot>> admit();
 
-    /// A store admitted before is gone: its slot is free.
-    void release() noexcept;
+    /// Admits nobody past @p delay from now: a request in the queue then, or that asks later, waits for
+    /// close(), at most maxWait. An earlier end stands.
+    void closeWithin(std::chrono::milliseconds delay) noexcept;
+
+    /// Admits nobody from now on: every request in the queue is refused on the loop's next turns, and one
+    /// that asks later at once.
+    void close() noexcept { _isClosed = true; }
 
     /// The requests that hold a slot.
     [[nodiscard]] uint32_t live() const noexcept { return _live; }
@@ -119,61 +138,22 @@ class ServeAdmission
     [[nodiscard]] std::size_t queued() const noexcept { return _queue.size(); }
 
   private:
+    friend class AdmissionSlot;
+
+    /// Whether a request that is next may have a slot: one is free, and closeWithin()'s end has not come.
+    [[nodiscard]] bool hasRoom() const noexcept
+    {
+        return _live < _slots && (!_closesAt || _loop->clock().now() < *_closesAt);
+    }
+
     core::net::EventLoop* _loop;
     AdmissionBounds _bounds;
+    std::optional<core::platform::SteadyTimePoint> _closesAt; ///< closeWithin()'s; none: it stays open.
+    bool _isClosed = false;                                   ///< Whether close() was called.
     uint32_t _slots;
     uint32_t _live = 0;
     uint64_t _lastTicket = 0;
     std::deque<uint64_t> _queue;
-};
-
-/// The leases of the stores `serve` made, held weakly so that the drain's end can interrupt those alive. An
-/// entry outlives its store until the next prune: add() prunes once the entries reach twice what survived the
-/// last prune (and at least FirstPrune), so they stay within twice the stores alive, amortized O(1) each.
-/// @tparam Lease A store's lease.
-template <typename Lease>
-class LiveLeases
-{
-  public:
-    /// The entries before the first prune.
-    static constexpr std::size_t FirstPrune = 64;
-
-    /// Adds @p lease, pruning first if the entries are due.
-    void add(std::weak_ptr<Lease> lease)
-    {
-        if (_entries.size() >= _pruneAt)
-            prune();
-        _entries.push_back(std::move(lease));
-    }
-
-    /// Calls @p visit with each lease alive.
-    /// @return How many there were.
-    template <typename Visit>
-    std::size_t forEachLive(Visit visit)
-    {
-        prune();
-        auto count = std::size_t { 0 };
-        for (auto const& weak: _entries)
-            if (auto const lease = weak.lock())
-            {
-                visit(*lease);
-                ++count;
-            }
-        return count;
-    }
-
-    /// The entries held, expired ones not yet pruned included.
-    [[nodiscard]] std::size_t entries() const noexcept { return _entries.size(); }
-
-  private:
-    void prune()
-    {
-        std::erase_if(_entries, [](std::weak_ptr<Lease> const& lease) { return lease.expired(); });
-        _pruneAt = std::max(FirstPrune, 2 * _entries.size());
-    }
-
-    std::vector<std::weak_ptr<Lease>> _entries;
-    std::size_t _pruneAt = FirstPrune;
 };
 
 } // namespace isoline::cli

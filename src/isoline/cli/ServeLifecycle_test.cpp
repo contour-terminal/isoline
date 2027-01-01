@@ -5,6 +5,7 @@
 #include <core/http/Body.hpp>
 #include <core/http/HttpServer.hpp>
 #include <core/http/Message.hpp>
+#include <core/net/IListener.hpp>
 #include <core/net/ISocket.hpp>
 #include <core/net/PlatformLoop.hpp>
 #include <core/net/Sockets.hpp>
@@ -16,7 +17,6 @@
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
-#include <deque>
 #include <memory>
 #include <optional>
 #include <span>
@@ -28,10 +28,12 @@
 #include <isoline/cli/ComponentSupport.hpp>
 #include <isoline/cli/ServeLifecycle.hpp>
 #include <isoline/cli/VerbArguments.hpp>
+#include <isoline/cli/testing/FakeTerminationRequests.hpp>
 
 using isoline::cli::ServeEnd;
 using isoline::cli::ServeLifecycleOptions;
 using isoline::cli::serveUntilTerminated;
+using isoline::cli::testing::FakeTerminationRequests;
 using namespace std::chrono_literals;
 
 namespace
@@ -39,34 +41,6 @@ namespace
 
 /// How long any one step of a case may take.
 constexpr auto StepLimit = std::chrono::milliseconds { 5000 };
-
-/// Termination requests the test makes: what `waitForRequest` answers once asked.
-class FakeTerminationRequests final: public core::net::ITerminationRequests
-{
-  public:
-    explicit FakeTerminationRequests(core::net::EventLoop& loop) noexcept: _loop { &loop } {}
-
-    /// Makes @p request.
-    void ask(core::net::TerminationRequest request) { _requests.push_back(request); }
-
-    [[nodiscard]] core::async::Task<std::expected<core::net::TerminationRequest, core::net::NetError>>
-    waitForRequest() override
-    {
-        while (_requests.empty())
-            co_await _loop->delay(1ms);
-        auto const request = _requests.front();
-        _requests.pop_front();
-        co_return request;
-    }
-
-    void acknowledge() noexcept override { ++acknowledged; }
-
-    std::size_t acknowledged = 0; ///< acknowledge()'s calls.
-
-  private:
-    core::net::EventLoop* _loop;
-    std::deque<core::net::TerminationRequest> _requests;
-};
 
 /// Answers every request `200 ok\n`, once the test opens its gate (open by default).
 class GatedHandler final: public core::http::IHttpHandler
@@ -250,6 +224,63 @@ class ServeWorld
     return loop.clock().now();
 }
 
+/// One store, which no connection holds, and which goes a while after it was ended.
+class LingeringStore final: public isoline::cli::IServedStores
+{
+  public:
+    explicit LingeringStore(core::net::EventLoop& loop) noexcept: _loop { &loop } {}
+
+    void drainWithin(std::chrono::milliseconds timeout) override { drainedWithin = timeout; }
+
+    void end() override
+    {
+        isEnded = true;
+        _goesAt = now(*_loop) + 50ms;
+    }
+
+    [[nodiscard]] std::size_t count() const override { return _goesAt && now(*_loop) >= *_goesAt ? 0 : 1; }
+
+    [[nodiscard]] std::size_t interrupted() const override { return isEnded ? 1 : 0; }
+
+    std::optional<std::chrono::milliseconds> drainedWithin {}; ///< drainWithin()'s.
+    bool isEnded = false;                                      ///< Whether end() was called.
+
+  private:
+    core::net::EventLoop* _loop;
+    std::optional<core::platform::SteadyTimePoint> _goesAt {};
+};
+
+/// A listener that hands over a connection it took only once the test lets it, closed or not.
+class LateListener final: public core::net::IListener
+{
+  public:
+    LateListener(core::net::EventLoop& loop, std::unique_ptr<core::net::IListener> inner):
+        _loop { &loop }, _inner { std::move(inner) }
+    {
+    }
+
+    [[nodiscard]] core::async::Task<core::net::AcceptResult> accept() override
+    {
+        auto accepted = co_await _inner->accept();
+        hasTaken = accepted.has_value();
+        while (hasTaken && !handsOver)
+            co_await _loop->delay(1ms);
+        co_return accepted;
+    }
+
+    [[nodiscard]] uint16_t boundPort() const noexcept override { return _inner->boundPort(); }
+
+    bool hasTaken = false;  ///< Whether it took a connection.
+    bool handsOver = false; ///< Whether the test lets it hand that over.
+
+  protected:
+    void doClose() noexcept override { _inner->close(); }
+
+  private:
+    core::net::EventLoop* _loop;
+    std::unique_ptr<core::net::IListener> _inner;
+};
+
 } // namespace
 
 TEST_CASE("Serve.idleKeepAliveClosedAtOnce")
@@ -310,7 +341,6 @@ TEST_CASE("Serve.terminationDrainsInFlight")
     REQUIRE(world.end.has_value());
     CHECK(world.end->request == core::net::TerminationRequest::Terminate);
     CHECK(world.end->closedAtTimeout == 0);
-    CHECK(world.end->abandoned == 0);
 }
 
 TEST_CASE("Serve.drainTimeoutClosesWhatRemains")
@@ -337,6 +367,93 @@ TEST_CASE("Serve.drainTimeoutClosesWhatRemains")
     REQUIRE(world.within(step(&world)));
     REQUIRE(world.end.has_value());
     CHECK(world.end->closedAtTimeout == 1);
+}
+
+// The serve does not return while a store lives, whether a connection holds it or not: it is lent what the
+// serve's caller destroys next.
+TEST_CASE("Serve.drainEndsTheStoresLeft")
+{
+    auto loop = core::net::PlatformLoop {};
+    auto const listener = core::net::listen(loop, "127.0.0.1", 0);
+    REQUIRE(listener.has_value());
+    auto handler = GatedHandler { loop };
+    auto termination = FakeTerminationRequests { loop };
+    // On the heap: Clang calls no destructor for one on the stack, so the coverage report misses the
+    // interface's.
+    auto const stores = std::make_unique<LingeringStore>(loop);
+    termination.ask(core::net::TerminationRequest::Terminate);
+    auto end = std::optional<ServeEnd> {};
+    auto const asked = now(loop);
+    auto const serve = [](core::async::Task<ServeEnd> serving,
+                          std::optional<ServeEnd>* ended) -> core::async::Task<void> {
+        *ended = co_await std::move(serving);
+    };
+    auto serving =
+        serveUntilTerminated(&loop,
+                             listener->get(),
+                             &handler,
+                             &termination,
+                             ServeLifecycleOptions { .drainTimeout = 100ms, .stores = stores.get() });
+    // Moved outside of the assertion, whose loop clang-tidy takes for a second move.
+    auto const hasEnded = core::net::testing::blockOnWithin(loop, serve(std::move(serving), &end), 5000ms);
+    REQUIRE(hasEnded);
+    CHECK(now(loop) - asked >= 150ms);
+    CHECK(stores->drainedWithin == 100ms);
+    CHECK(stores->isEnded);
+    CHECK(stores->count() == 0);
+    REQUIRE(end.has_value());
+    CHECK(end->interrupted == 1);
+}
+
+// A connection the listener had taken when it closed, and handed over once the drain ran out: closed unread.
+TEST_CASE("Serve.aConnectionAcceptedPastTheDrainIsClosed")
+{
+    auto loop = core::net::PlatformLoop {};
+    auto bound = core::net::listen(loop, "127.0.0.1", 0);
+    REQUIRE(bound.has_value());
+    auto listener = LateListener { loop, std::move(*bound) };
+    auto handler = GatedHandler { loop };
+    auto termination = FakeTerminationRequests { loop };
+    auto stores = LingeringStore { loop };
+    auto end = std::optional<ServeEnd> {};
+    auto const serve = [](core::async::Task<ServeEnd> serving,
+                          std::optional<ServeEnd>* ended) -> core::async::Task<void> {
+        *ended = co_await std::move(serving);
+    };
+    loop.spawn(serve(serveUntilTerminated(&loop,
+                                          &listener,
+                                          &handler,
+                                          &termination,
+                                          ServeLifecycleOptions { .drainTimeout = 50ms, .stores = &stores }),
+                     &end));
+    auto const step = [](core::net::EventLoop* on,
+                         LateListener* late,
+                         FakeTerminationRequests* requests,
+                         LingeringStore const* store,
+                         std::optional<ServeEnd> const* ended) -> core::async::Task<void> {
+        auto client = co_await Client::connect(on, late->boundPort());
+        REQUIRE(client.has_value());
+        auto const sent = co_await client->get();
+        REQUIRE(sent);
+        auto const taken = co_await core::net::testing::waitUntil(on, [late] { return late->hasTaken; });
+        REQUIRE(taken);
+        requests->ask(core::net::TerminationRequest::Terminate);
+        // The stores are ended once every connection is closed.
+        auto const ranOut = co_await core::net::testing::waitUntil(on, [store] { return store->isEnded; });
+        REQUIRE(ranOut);
+        CHECK_FALSE(ended->has_value());
+        late->handsOver = true;
+        auto const closed = co_await client->closedByServer();
+        CHECK(closed);
+        auto const isOver =
+            co_await core::net::testing::waitUntil(on, [ended] { return ended->has_value(); });
+        REQUIRE(isOver);
+    };
+    auto const isDone = core::net::testing::blockOnWithin(
+        loop, step(&loop, &listener, &termination, &stores, &end), StepLimit);
+    REQUIRE(isDone);
+    CHECK(handler.entered == 0);
+    CHECK(end->closedAtTimeout == 0);
 }
 
 TEST_CASE("Serve.connectionCap")

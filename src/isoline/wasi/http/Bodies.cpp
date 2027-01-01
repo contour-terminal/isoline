@@ -486,9 +486,10 @@ std::optional<IncomingTrailersState::Outcome> IncomingTrailersState::peek()
     return _outcome;
 }
 
-BodyReaderSource::BodyReaderSource(std::shared_ptr<core::http::IBodyReader> reader,
+BodyReaderSource::BodyReaderSource(core::net::EventLoop& loop,
+                                   std::shared_ptr<core::http::IBodyReader> reader,
                                    std::shared_ptr<IncomingTrailersState> trailers):
-    _reader { std::move(reader) }, _trailers { std::move(trailers) }
+    _reader { std::move(reader) }, _trailers { std::move(trailers) }, _cutOff { loop }
 {
 }
 
@@ -499,7 +500,13 @@ BodyReaderSource::~BodyReaderSource()
 
 core::async::Task<std::expected<ByteChunk, ErrorCode>> BodyReaderSource::read(std::size_t maxBytes)
 {
-    auto chunk = co_await _reader->read(maxBytes);
+    auto const cutOff = [] {
+        return internalError("the body's stream was dropped");
+    };
+    auto read = co_await _cutOff.orCut(_reader->read(maxBytes));
+    if (!read)
+        co_return std::unexpected { cutOff() };
+    auto& chunk = *read;
     if (!chunk)
     {
         auto error = errorCodeOf(chunk.error());
@@ -508,11 +515,13 @@ core::async::Task<std::expected<ByteChunk, ErrorCode>> BodyReaderSource::read(st
     }
     if (chunk->end == core::http::BodyEnd::More)
         co_return ByteChunk { .bytes = std::move(chunk->bytes), .end = ChunkEnd::More };
-    auto trailers = co_await _reader->trailers();
+    auto trailers = co_await _cutOff.orCut(_reader->trailers());
     if (!trailers)
-        _trailers->resolve(std::unexpected { errorCodeOf(trailers.error()) });
+        co_return std::unexpected { cutOff() }; // uncovered(trailers-cut-off)
+    if (!*trailers)
+        _trailers->resolve(std::unexpected { errorCodeOf(trailers->error()) });
     else
-        _trailers->resolve(std::move(*trailers));
+        _trailers->resolve(std::move(**trailers));
     co_return ByteChunk { .bytes = std::move(chunk->bytes), .end = ChunkEnd::Reached };
 }
 
@@ -554,7 +563,7 @@ std::expected<ConsumedStreams, component::api::ComponentCallError> consumeBody(
     auto pumped = pumpToGuest<ErrorCode>(
         store,
         loop,
-        std::make_shared<BodyReaderSource>(std::move(incoming.reader), std::move(trailers)),
+        std::make_shared<BodyReaderSource>(loop, std::move(incoming.reader), std::move(trailers)),
         maxChunk);
     if (!pumped)
         return std::unexpected { std::move(pumped.error()) }; // uncovered(store-refused-end)

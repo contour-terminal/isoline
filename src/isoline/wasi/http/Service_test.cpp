@@ -21,6 +21,7 @@
 #include <isoline/wasi/http/testing/ClientWorld.hpp>
 #include <isoline/wasi/http/testing/HttpServiceGuest.hpp>
 #include <isoline/wasi/http/testing/ServiceWorld.hpp>
+#include <isoline/wasi/http/testing/StalledServer.hpp>
 #include <isoline/wasi/testing/WasiGuest.hpp>
 
 using namespace isoline::wasi::http;
@@ -30,6 +31,7 @@ using isoline::wasi::http::testing::HttpServiceGuest;
 using isoline::wasi::http::testing::policyOf;
 using isoline::wasi::http::testing::Reply;
 using isoline::wasi::http::testing::ServiceWorld;
+using isoline::wasi::http::testing::StalledServer;
 using isoline::wasi::http::testing::suiteGuest;
 using isoline::wasi::http::testing::TestServer;
 using isoline::wasi::testing::componentBytes;
@@ -260,6 +262,12 @@ class CountingLease final: public IRequestLease
 
     void turnEnded() noexcept override { --open; }
 
+    [[nodiscard]] GraceEnd graceEnd() const noexcept override
+    {
+        return end.value_or(IRequestLease::graceEnd());
+    }
+
+    std::optional<GraceEnd> end {};             ///< Who ends the grace; none: as a lease that does not say.
     std::size_t ended = 0;                      ///< responseEnded()'s calls.
     std::size_t turns = 0;                      ///< turnStarted()'s calls.
     int open = 0;                               ///< The turns begun and not yet ended.
@@ -366,6 +374,57 @@ TEST_CASE("Service.aGuestThatIsAlwaysReadyDoesNotStarveTheLoop")
     CHECK(lease->longestWait > 0);
     CHECK(lease->longestWait < 200);
     lease->loop = nullptr;
+}
+
+// A lease that ends the grace keeps the store past it by the loop's clock, which other stores' turns use up
+// too.
+TEST_CASE("Service.leaseEndsTheGrace")
+{
+    auto lease = std::make_shared<CountingLease>();
+    lease->end = GraceEnd::ByLease;
+    auto world = ServiceWorld { componentBytes(HttpServiceGuest),
+                                policyOf({ "127.0.0.0/8:*" }),
+                                ServiceOptions { .postResponseGrace = std::chrono::milliseconds { 1 } } };
+    world.stores().lease = lease;
+    CHECK(world.ask(Asked { .target = "/linger" }).status == 200);
+    world.stores().lease.reset();
+    auto const pause = [](ServiceWorld* on) -> core::async::Task<void> {
+        co_await on->loop.delay(std::chrono::milliseconds { 100 });
+    };
+    REQUIRE(core::net::testing::blockOnWithin(world.loop, pause(&world), std::chrono::milliseconds { 2000 }));
+    CHECK(lease->ended == 1);
+    CHECK(lease.use_count() > 1);
+    // Left to the loop's clock, by which the grace is over.
+    lease->end = GraceEnd::ByLoop;
+    CHECK(eventually(world, [&lease] { return lease.use_count() == 1; }));
+}
+
+// A forwarded body ends with its store, whatever its upstream does: once the store is interrupted, the wait
+// for the upstream is cut off, the store goes and the upstream's connection is closed.
+TEST_CASE("Middleware.aStalledUpstreamEndsWithTheStore")
+{
+    for (auto const start: { StalledServer::InBody, StalledServer::InTrailers })
+    {
+        CAPTURE(start);
+        auto lease = std::make_shared<CountingLease>();
+        auto world = ServiceWorld { componentBytes(HttpMiddlewareGuest) };
+        auto const upstream = StalledServer { world.loop, start };
+        world.stores().lease = lease;
+        // All the upstream sends is here, and the next read waits for more.
+        auto const interrupt = [&world] {
+            world.loop.spawn([](ServiceWorld* on) -> core::async::Task<void> {
+                co_await on->loop.delay(std::chrono::milliseconds { 10 });
+                on->stores().interrupter->interrupt();
+            }(&world));
+        };
+        auto const served = world.handle(Asked { .onChunk = interrupt }, upstream.authority());
+        CHECK(served.status == 200);
+        CHECK(served.body == "partial");
+        CHECK(served.bodyError.has_value());
+        world.stores().lease.reset();
+        CHECK(eventually(world, [&lease] { return lease.use_count() == 1; }));
+        CHECK(eventually(world, [&upstream] { return upstream.ended() == 1; }));
+    }
 }
 
 // A guest task that never ends after the response keeps its store for the grace, and no longer (D9).

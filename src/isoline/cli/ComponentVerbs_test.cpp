@@ -268,14 +268,3 @@ TEST_CASE("ComponentVerbs.runTakesAComponentWithThreads")
         }
     }
 }
-
-TEST_CASE("ComponentVerbs.serveRefusesAComponentWithThreads")
-{
-    auto world = ToolWorld {};
-    world.environment.terminationRequests = &core::net::makeTerminationRequests;
-    world.files.add("t.wat", isoline::cli::testing::threadedCommand(isoline::cli::testing::RecordingThread));
-    auto arguments = VerbArguments { .input = "t.wat", .options = {}, .trailing = {} };
-    auto const code = world.runtime.run(isoline::cli::serveVerb(world.context(), std::move(arguments)));
-    CHECK(code != ExitCode::Success);
-    CHECK_THAT(world.diagnostics.str(), ContainsSubstring("requires the component model threading feature"));
-}

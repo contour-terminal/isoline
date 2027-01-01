@@ -11,6 +11,7 @@
 #include <cstddef>
 #include <expected>
 #include <format>
+#include <functional>
 #include <memory>
 #include <optional>
 #include <ostream>
@@ -101,27 +102,40 @@ namespace
         ToolKeyDirectory const* keyDirectory;         ///< The key directory, for a refusal's words.
     };
 
+    /// Makes the lease of a store just made, before any code of the guest runs in it; empty: it has none.
+    using MakeLease =
+        std::function<std::shared_ptr<wasi::http::IRequestLease>(componentApi::ComponentStore&)>;
+
     /// A store with the service instantiated in it, over a fresh WasiContext of the grants.
+    /// @param parts What it is made of.
+    /// @param makeLease Its lease. The instantiation, which may run the guest, is a turn of it.
     [[nodiscard]] core::async::Task<std::expected<wasi::http::RequestStore, Failure>> makeStore(
-        StoreParts parts)
+        StoreParts parts, MakeLease makeLease)
     {
         auto context =
             co_await wasi::WasiContext::create(parts.services, *parts.grants, *parts.limits, parts.guard);
         if (!context)
             co_return std::unexpected { setupFailure(context.error(), parts.input, *parts.keyDirectory) };
+        auto lease = std::shared_ptr<wasi::http::IRequestLease> {}; // Goes after the store.
         auto store = std::make_unique<componentApi::ComponentStore>(
             *parts.engine, *parts.allocator, *parts.config, std::move(*context));
+        if (makeLease)
+            lease = makeLease(*store);
+        if (lease)
+            lease->turnStarted();
         auto instance = store->instantiate(*parts.component, *parts.linker);
+        if (lease)
+            lease->turnEnded();
         if (!instance)
             co_return std::unexpected { instantiateRefusal(instance.error(), parts.input) };
-        co_return wasi::http::RequestStore { .store = std::move(store), .instance = std::move(*instance) };
+        co_return wasi::http::RequestStore { .lease = std::move(lease),
+                                             .store = std::move(store),
+                                             .instance = std::move(*instance) };
     }
 
-    /// What every request's lease reaches: the admission, the watchdog and its clock, the request deadline,
-    /// and the leases alive.
+    /// What every request's lease reaches: the watchdog and its clock, and the request deadline.
     struct LeaseParts
     {
-        ServeAdmission* admission;           ///< Where the request's slot is released.
         RequestWatchdog* watchdog;           ///< What interrupts the store at its deadline.
         core::platform::IClock const* clock; ///< The watchdog's clock.
         std::chrono::milliseconds timeout;   ///< `--request-timeout`.
@@ -129,12 +143,19 @@ namespace
 
     /// Ties a request's store to its admission slot and its deadline (Task 16): armed for the request timeout
     /// when made, re-armed for the grace once the response ended, and, once the store is gone, disarmed and
-    /// its slot released.
+    /// its slot released. The watchdog alone ends the store, the grace included: its clock stands still while
+    /// another store holds the loop, which the loop's own does not.
     class ServeLease final: public wasi::http::IRequestLease
     {
       public:
-        ServeLease(LeaseParts parts, std::shared_ptr<api::Interrupter> interrupter):
+        /// @param parts What it reaches.
+        /// @param slot The request's.
+        /// @param interrupter The store's.
+        ServeLease(LeaseParts parts,
+                   std::shared_ptr<AdmissionSlot> slot,
+                   std::shared_ptr<api::Interrupter> interrupter):
             _parts { parts },
+            _slot { std::move(slot) },
             _interrupter { std::move(interrupter) },
             _ticket { _parts.watchdog->arm(_parts.clock->now() + _parts.timeout, _interrupter) }
         {
@@ -145,10 +166,11 @@ namespace
         ServeLease(ServeLease&&) = delete;
         ServeLease& operator=(ServeLease&&) = delete;
 
-        ~ServeLease() override
+        ~ServeLease() override { _parts.watchdog->disarm(_ticket); }
+
+        [[nodiscard]] wasi::http::GraceEnd graceEnd() const noexcept override
         {
-            _parts.watchdog->disarm(_ticket);
-            _parts.admission->release();
+            return wasi::http::GraceEnd::ByLease;
         }
 
         void responseEnded(std::chrono::milliseconds grace) noexcept override
@@ -175,65 +197,83 @@ namespace
 
         void turnEnded() noexcept override { _parts.watchdog->turnEnded(_turnTicket); }
 
-        /// Interrupts the store now (the drain ran out).
-        void interrupt() const noexcept { _interrupter->interrupt(); }
-
       private:
         LeaseParts _parts;
+        std::shared_ptr<AdmissionSlot> _slot;
         std::shared_ptr<api::Interrupter> _interrupter;
         uint64_t _ticket;
         uint64_t _turnTicket = 0; ///< The ticket the turn in progress began with.
     };
 
-    /// A store per request (D9), each admitted first (503 when there is no room) and leased (Task 16).
-    class ServeStores final: public wasi::http::IRequestStoreFactory
+    /// A store per request (D9), each admitted first (503 when there is no room) and leased (Task 16). The
+    /// admission slot is what a request's life is counted by: held from before its store is made until after
+    /// it is gone, so none is left once the admission has neither slots held nor requests queued.
+    class ServeStores final: public wasi::http::IRequestStoreFactory, public IServedStores
     {
       public:
-        ServeStores(StoreParts parts, LeaseParts leases) noexcept: _parts { parts }, _leases { leases } {}
+        /// @param parts What every store is made of.
+        /// @param leases What every lease reaches.
+        /// @param admission Whether a request may have a store; outlives this.
+        ServeStores(StoreParts parts, LeaseParts leases, ServeAdmission& admission) noexcept:
+            _parts { parts }, _leases { leases }, _admission { &admission }
+        {
+        }
 
         [[nodiscard]] core::async::Task<std::expected<wasi::http::RequestStore, wasi::http::StoreRefusal>>
         create() override
         {
-            if (co_await _leases.admission->admit() == Admission::Refused)
+            auto admitted = co_await _admission->admit();
+            if (!admitted)
                 co_return std::unexpected { wasi::http::StoreRefusal { .status = 503, .reason = "no room" } };
-            auto made = co_await makeStore(_parts);
+            // Held here until the lease shares it: a request whose store cannot be made gives it back too.
+            auto const slot = std::make_shared<AdmissionSlot>(std::move(*admitted));
+            // The watchdog interrupts a store made past the drain's end at once.
+            auto makeLease = MakeLease { [leases = _leases, slot](componentApi::ComponentStore& store) {
+                return std::make_shared<ServeLease>(leases, slot, store.interrupter());
+            } };
+            auto made = co_await makeStore(_parts, std::move(makeLease));
             if (!made)
-            { // uncovered(store-after-probe)
-                // uncovered-begin(store-after-probe)
-                _leases.admission->release();
                 co_return std::unexpected { wasi::http::StoreRefusal {
                     .reason = std::move(made.error().message) } };
-            }
-            // uncovered-end(store-after-probe)
-            auto lease = std::make_shared<ServeLease>(_leases, made->store->interrupter());
-            _live.add(lease);
-            made->lease = std::move(lease);
             co_return std::move(*made);
         }
 
-        /// Interrupts every store still alive. @return How many.
-        [[nodiscard]] std::size_t interruptAll()
+        void drainWithin(std::chrono::milliseconds timeout) override
         {
-            return _live.forEachLive([](ServeLease const& lease) { lease.interrupt(); });
+            _admission->closeWithin(timeout);
+            _leases.watchdog->endAt(_leases.clock->now() + timeout);
         }
+
+        void end() override
+        {
+            _admission->close();
+            _leases.watchdog->endNow();
+        }
+
+        [[nodiscard]] std::size_t count() const override { return _admission->live() + _admission->queued(); }
+
+        [[nodiscard]] std::size_t interrupted() const override { return _leases.watchdog->ended(); }
 
       private:
         StoreParts _parts;
         LeaseParts _leases;
-        LiveLeases<ServeLease> _live;
+        ServeAdmission* _admission;
     };
 
     /// The services of a service's stores: the native ones, standard input at its end (the service world has
-    /// none to read).
+    /// none to read), its insecure randomness that of @p environment if it has one.
     [[nodiscard]] wasi::WasiServices serviceServices(wasi::WasiServices const& native,
-                                                     core::net::IInputStream& input)
+                                                     core::net::IInputStream& input,
+                                                     ToolEnvironment const& environment)
     {
         return wasi::WasiServices { .loop = native.loop,
                                     .blocking = native.blocking,
                                     .fileSystem = native.fileSystem,
                                     .pathPolicy = native.pathPolicy,
                                     .random = native.random,
-                                    .insecureRandom = native.insecureRandom,
+                                    .insecureRandom = environment.insecureRandom != nullptr
+                                                          ? *environment.insecureRandom
+                                                          : native.insecureRandom,
                                     .wallClock = native.wallClock,
                                     .standardInput = input,
                                     .standardOutput = native.standardOutput,
@@ -277,12 +317,11 @@ namespace
     {
         return std::format(
             "isoline: {} requested: stopped serving ({} idle connections closed, {} closed at the "
-            "drain timeout, {} stores interrupted, {} requests abandoned)",
+            "drain timeout, {} stores interrupted)",
             core::net::toString(end.request),
             end.closedIdle,
             end.closedAtTimeout,
-            end.interrupted,
-            end.abandoned);
+            end.interrupted);
     }
 
     /// Serves the component @p arguments names.
@@ -357,9 +396,8 @@ namespace
         if (!bounds)
             co_return fail(Refusal::CommandLine, std::format("{}: error: {}", input, bounds.error()));
         auto const engine = api::Engine { engineConfig };
-        auto const config =
-            componentApi::ComponentConfig { .features = componentFeaturesFor(ComponentHosting::Service),
-                                            .limits = componentLimits };
+        auto const config = componentApi::ComponentConfig { .features = admittedComponentFeatures(),
+                                                            .limits = componentLimits };
         auto loader = componentApi::EngineCoreModuleLoader { engine };
         auto validator = componentApi::EngineCoreModuleValidator { engine };
         auto component = componentApi::Component::load(engine, *read, config, loader, validator);
@@ -398,7 +436,8 @@ namespace
         if (logPath)
             log.emplace(context.files, std::string { *logPath });
         auto closedInput = ClosedStandardInput {};
-        auto const services = serviceServices(native->services(log ? &*log : nullptr), closedInput);
+        auto const services =
+            serviceServices(native->services(log ? &*log : nullptr), closedInput, context.environment);
         auto network =
             wasi::http::ComponentNetwork { *loop, services.resolver, std::move(*policy), std::move(*tls) };
         auto const host = wasi::WasiHost { services, limits };
@@ -424,7 +463,7 @@ namespace
                                         .guard = &guard,
                                         .keyDirectory = &*keyDirectory };
         // One store before listening: a refused grant or an import this build lacks ends the serve here.
-        if (auto probe = co_await makeStore(parts); !probe)
+        if (auto probe = co_await makeStore(parts, {}); !probe)
             co_return std::unexpected { std::move(probe.error()) };
 
         auto listener = core::net::listen(*loop, listenAddress->host, listenAddress->port);
@@ -444,21 +483,20 @@ namespace
                             << std::flush;
 
         auto const spawnedBefore = loop->spawnedCount();
-        auto const& clock = core::platform::defaultSteadyClock();
+        auto const& clock = context.environment.deadlineClock != nullptr
+                                ? *context.environment.deadlineClock
+                                : core::platform::defaultSteadyClock();
         auto watchdog = RequestWatchdog { clock };
         auto admission = ServeAdmission { *loop, *bounds };
-        auto stores = ServeStores { parts,
-                                    LeaseParts { .admission = &admission,
-                                                 .watchdog = &watchdog,
-                                                 .clock = &clock,
-                                                 .timeout = *requestTimeout } };
+        auto stores =
+            ServeStores { parts,
+                          LeaseParts { .watchdog = &watchdog, .clock = &clock, .timeout = *requestTimeout },
+                          admission };
         auto handler = wasi::http::ComponentHttpHandler {
             http, stores, wasi::http::ServiceOptions { .postResponseGrace = *grace }
         };
         auto serving = *lifecycle;
-        serving.onDrainOverrun = [&stores] {
-            return stores.interruptAll();
-        };
+        serving.stores = &stores;
         auto const end = co_await serveUntilTerminated(
             loop, listener->get(), &handler, termination->get(), std::move(serving));
         // The stores still streaming a response hold flows on the loop, which end with their connections.

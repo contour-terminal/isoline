@@ -22,6 +22,7 @@
 #include <expected>
 #include <filesystem>
 #include <fstream>
+#include <functional>
 #include <memory>
 #include <optional>
 #include <sstream>
@@ -125,14 +126,16 @@ class StoreFactory final: public IRequestStoreFactory
         if (!instance)
             co_return std::unexpected { StoreRefusal { .reason = "not instantiated" } };
         ++created;
+        interrupter = store->interrupter();
         co_return RequestStore { .lease = lease,
                                  .store = std::move(store),
                                  .instance = std::move(*instance) };
     }
 
-    std::size_t created = 0;                 ///< The stores it made.
-    std::optional<StoreRefusal> refusal {};  ///< When set, every store is refused so.
-    std::shared_ptr<IRequestLease> lease {}; ///< Tied to every store it makes.
+    std::size_t created = 0;                                   ///< The stores it made.
+    std::optional<StoreRefusal> refusal {};                    ///< When set, every store is refused so.
+    std::shared_ptr<IRequestLease> lease {};                   ///< Tied to every store it makes.
+    std::shared_ptr<isoline::api::Interrupter> interrupter {}; ///< The last store's.
 
   private:
     component::api::testing::ApiHarness* _harness;
@@ -157,6 +160,7 @@ struct Asked
     std::string target = "/";                                   ///< The request target.
     std::optional<std::string> body {};                         ///< The body, sent with its length.
     std::vector<std::pair<std::string, std::string>> fields {}; ///< The head's fields.
+    std::function<void()> onChunk {}; ///< Called as handle() has each chunk of the answer's body; none: not.
 };
 
 /// The service's world: a loop, the services over it, the WasiHost with wasi:http, a service component
@@ -271,7 +275,7 @@ class ServiceWorld
                 co_return;
             auto answer = Served { .status = response->head.status, .fields = response->head.fields };
             if (response->body)
-                co_await readSource(response->body.get(), &answer);
+                co_await readSource(response->body.get(), &answer, request.onChunk);
             *out = std::move(answer);
         };
         auto task = run(&*_handler, std::move(asked), authority, &served);
@@ -313,8 +317,10 @@ class ServiceWorld
         }
     }
 
-    /// Reads @p source to its end into @p answer, or until it fails.
-    [[nodiscard]] static core::async::Task<void> readSource(core::http::IBodySource* source, Served* answer)
+    /// Reads @p source to its end into @p answer, or until it fails, calling @p onChunk at each chunk.
+    [[nodiscard]] static core::async::Task<void> readSource(core::http::IBodySource* source,
+                                                            Served* answer,
+                                                            std::function<void()> onChunk)
     {
         while (true)
         {
@@ -326,6 +332,8 @@ class ServiceWorld
             }
             for (auto const byte: chunk->bytes)
                 answer->body.push_back(static_cast<char>(byte));
+            if (onChunk)
+                onChunk();
             if (chunk->end == core::http::BodyEnd::Reached)
                 co_return;
         }
