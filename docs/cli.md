@@ -232,10 +232,17 @@ how much that is and how many requests fit. It is the sum of:
 | Live component values: the strings, lists, streams and futures the host holds for the guest | 16 MiB (`maxLiveValueBytes`) |
 | Handles, and what the host keeps for each | 16,384 handles (`maxHandles`) in at most 1,000 component instances (`maxComponentInstances`): 8 MiB |
 | wasi:http fields, requests and responses, those a client or a server sent among them | 4 MiB (`maxHttpHostBytes`) |
+| The component's own instances: their functions, globals, types, exports and element segments, and what the component model keeps of them | what they take, at most 64 MiB (`maxInstanceBytes`) |
 | The GC heap, for a component with a core module that has a struct or an array type | 64 MiB (`maxGcHeapBytes`), of which a guest can use half: a collection copies what lives |
 | Exceptions, for a component with a core module that has a tag | 65,536 exceptions with as many values together (`maxExceptionValues`): 10.7 MiB |
 
-The last two are known once the component is loaded, so a service that uses neither does not pay for them.
+The last two are known once the component is loaded, so a service that uses neither does not pay for them. What the
+instances take is measured before the serve listens, in a first store that is made and dropped: every request's store
+instantiates the same and so takes the same. It is an upper bound made of fixed figures for each item
+([embedding.md](embedding.md#limits)), far below 1 MiB for a small service. Mostly it follows the size of the
+component, but a component may instantiate one core module many times, and then it is many times that. A component whose
+instances would take more than 64 MiB is refused (exit 126), and one that takes a request past `--memory-budget` is
+refused as any budget below one request is (exit 125), both before the serve listens.
 
 In a release build on x86-64 that is, with the default budget of 4 GiB:
 
@@ -248,10 +255,21 @@ In a release build on x86-64 that is, with the default budget of 4 GiB:
 
 Not in the count is what a memory or a table takes while it grows: the old storage beside the new until it is copied,
 up to 64 MiB, for one request at a time, and address space reserved ahead of use, up to as much again. Nor are the
-shadow stacks of the fibers where the system enforces them (Intel CET), as much address space as their stacks, nor
-what the component's own instances take: their functions, globals, exports and element segments. With
+shadow stacks of the fibers where the system enforces them (Intel CET), as much address space as their stacks. With
 `--allow-connect`, the connections of the client are not in it either: at most 256 for all requests together, each
-with a read buffer of 64 KiB.
+with a read buffer of 64 KiB and the head it sends, up to 64 KiB more. Left out too are the objects of the store itself
+and of its WASI context, and one for each function the component imports: small, and nothing a guest can add to. The
+component itself, its code and its data, is held once for the whole serve.
+
+Two more parts are not in the count, and have a bound of their own:
+
+- **What is behind a guest's handles**: the host's object for a field list, a descriptor or a socket, and the frame and
+  the timer of an asynchronous host call in progress. There is at most one for each of the request's 16,384 handles
+  (`maxHandles`); by estimate, not by measurement, that is some tens of MiB at most. The handles' row counts the handles
+  themselves, and the bytes of wasi:http's objects have their own row.
+- **The server's side**: each connection has a read buffer of 64 KiB and the head of its request, up to 64 KiB, also
+  while the request waits in the queue. With the 1,024 connections of `--max-connections` that is 128 MiB at most, for
+  the whole serve; a lower `--max-connections` lowers it.
 
 ### Threads in a service
 

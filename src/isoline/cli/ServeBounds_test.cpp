@@ -108,6 +108,7 @@ TEST_CASE("ServeBounds.limitsAreLowered")
     CHECK(component.maxLiveValueBytes == 16 * MiB);
     CHECK(component.maxHandles == 16'384);
     CHECK(component.maxComponentInstances == 1'000);
+    CHECK(store.maxInstanceBytes == 64 * MiB);
 
     // A limit already lower stays.
     auto small = isoline::component::ComponentLimits { .maxThreads = 4 };
@@ -274,6 +275,9 @@ TEST_CASE("ServeBounds.aComponentPaysForWhatItsModulesUse")
                             ? isoline::runtime::Store::exceptionBytesBound(config.store)
                             : 0));
     }
+    // Nothing of its instances is known from its modules; what a store measured is counted as it is.
+    CHECK(useOf({ Plain }).instanceBytes == 0);
+    CHECK(counted(GuestUse { .instanceBytes = 12'345 }) - counted({}) == 12'345);
 }
 
 // The requests the default budget of 4 GiB holds at once: a floor, since a build's frames decide how far

@@ -133,6 +133,17 @@ namespace
                                              .instance = std::move(*instance) };
     }
 
+    /// Makes one store, to see that it can be made, and drops it.
+    /// @param parts What it is made of.
+    /// @return What its instances took (api::Limit::InstanceBytes), which every request's will.
+    [[nodiscard]] core::async::Task<std::expected<uint64_t, Failure>> instanceBytesOf(StoreParts parts)
+    {
+        auto const made = co_await makeStore(parts, {});
+        if (!made)
+            co_return std::unexpected { made.error() };
+        co_return made->store->used(api::Limit::InstanceBytes);
+    }
+
     /// What every request's lease reaches: the watchdog and its clock, and the request deadline.
     struct LeaseParts
     {
@@ -423,11 +434,12 @@ namespace
                                        input,
                                        ServiceInterface));
         // Only now: a component pays for the GC heap and exceptions only where its modules can use them.
-        auto const perStoreBytes =
-            worstCaseStoreBytes(componentLimits, engineConfig, limits, guestUseOf(component->coreModules()));
-        auto const bounds = forStoresOf(*asked, perStoreBytes);
-        if (!bounds)
-            co_return fail(Refusal::CommandLine, std::format("{}: error: {}", input, bounds.error()));
+        auto use = guestUseOf(component->coreModules());
+        auto const boundsFor = [&](GuestUse const& guest) {
+            return forStoresOf(*asked, worstCaseStoreBytes(componentLimits, engineConfig, limits, guest));
+        };
+        if (auto const fits = boundsFor(use); !fits)
+            co_return fail(Refusal::CommandLine, std::format("{}: error: {}", input, fits.error()));
 
         auto keyDirectory = co_await openToolKeyDirectory(context.environment);
         if (!keyDirectory)
@@ -482,9 +494,15 @@ namespace
                                         .limits = &limits,
                                         .guard = &guard,
                                         .keyDirectory = &*keyDirectory };
-        // One store before listening: a refused grant or an import this build lacks ends the serve here.
-        if (auto probe = co_await makeStore(parts, {}); !probe)
-            co_return std::unexpected { std::move(probe.error()) };
+        // One store before listening: a refused grant, an import this build lacks or instances that take more
+        // than a request may (ServeLimit::MaxInstanceBytes) end the serve here.
+        auto const instanceBytes = co_await instanceBytesOf(parts);
+        if (!instanceBytes)
+            co_return std::unexpected { instanceBytes.error() };
+        use.instanceBytes = *instanceBytes;
+        auto const bounds = boundsFor(use);
+        if (!bounds)
+            co_return fail(Refusal::CommandLine, std::format("{}: error: {}", input, bounds.error()));
 
         auto listener = core::net::listen(*loop, listenAddress->host, listenAddress->port);
         if (!listener)
@@ -498,7 +516,7 @@ namespace
 
         context.diagnostics << std::format(
             "isoline: each request's store may take {} bytes; {} at once\n",
-            perStoreBytes,
+            bounds->perStoreBytes,
             std::min(bounds->maxConcurrent, ServeAdmission { *loop, *bounds }.slots()))
                             << std::flush;
 

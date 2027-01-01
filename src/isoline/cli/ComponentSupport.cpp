@@ -43,6 +43,18 @@ namespace
         return row == GrantRefusalRows.end() ? std::string_view { "refused" } : row->words;
     }
 
+    /// The store limit @p failure exceeded, a core instance's or the component's own; null: it failed for
+    /// another reason.
+    [[nodiscard]] api::LimitExceeded const* limitExceededOf(
+        component::runtime::InstantiationFailure const& failure) noexcept
+    {
+        if (auto const* const instantiate = std::get_if<api::InstantiateError>(&failure.detail))
+            return std::get_if<api::LimitExceeded>(instantiate);
+        if (auto const* const define = std::get_if<api::DefineError>(&failure.detail))
+            return std::get_if<api::LimitExceeded>(define);
+        return nullptr;
+    }
+
 } // namespace
 
 bool exportsInterface(component::api::Component const& component, std::string_view prefix)
@@ -113,9 +125,10 @@ Failure instantiateRefusal(component::api::InstantiateComponentError const& erro
                 if (failure.kind == component::runtime::InstantiationFailureKind::HostMemoryExhausted)
                     return Failure { .refusal = Refusal::OutOfMemory,
                                      .message = std::format("{}: error: out of memory", input) };
-                return Failure { .refusal = Refusal::EngineRefused,
-                                 .message =
-                                     std::format("{}: error: the component cannot be instantiated", input) };
+                auto message = std::format("{}: error: the component cannot be instantiated", input);
+                if (auto const* const exceeded = limitExceededOf(failure))
+                    message += std::format(": {}", api::describe(*exceeded));
+                return Failure { .refusal = Refusal::EngineRefused, .message = std::move(message) };
             },
             [&](auto const& /*internal*/) {
                 return Failure { .refusal = Refusal::InternalError,

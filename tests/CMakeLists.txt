@@ -1487,7 +1487,7 @@ if(NOT ISOLINE_SANITIZE STREQUAL "thread")
         target_sources(isoline_component_memory_test PRIVATE
                        "${PROJECT_SOURCE_DIR}/src/isoline/component/runtime/testing/StackThreadPosix.cpp")
     endif()
-    target_link_libraries(isoline_component_memory_test PRIVATE isoline::component isoline::text
+    target_link_libraries(isoline_component_memory_test PRIVATE isoline::component isoline::component_text isoline::text
                           Catch2::Catch2WithMain core::testing_dialogs)
     isoline_apply_target_policy(isoline_component_memory_test TEST)
     # [host-memory] as isoline_memory_test's, for MSVC's debug STL.

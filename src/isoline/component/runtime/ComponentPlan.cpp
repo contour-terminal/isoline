@@ -359,6 +359,36 @@ ThreadUse threadUseOf(ComponentPlan const& plan) noexcept
     return std::ranges::any_of(plan.steps, reads) ? ThreadUse::Reads : ThreadUse::None;
 }
 
+ComponentRecords fixedRecordsOf(ComponentPlan const& plan) noexcept
+{
+    auto records =
+        ComponentRecords { .instances = 1, .instanceValues = 1, .namedValues = plan.exports.size() };
+    for (auto const count: plan.slots.bySort)
+        records.slots += count;
+    for (auto const& step: plan.steps)
+    {
+        if (auto const* const core = std::get_if<SynthesizeCoreInstance>(&step))
+        {
+            records.coreInstances += 1;
+            records.coreExports += core->exports.size();
+        }
+        else if (auto const* const instance = std::get_if<SynthesizeInstance>(&step))
+        {
+            records.instanceValues += 1;
+            records.namedValues += instance->exports.size();
+        }
+        else if (std::holds_alternative<LowerFunction>(step))
+            records.lowered += 1;
+        else if (std::holds_alternative<LiftFunction>(step))
+            records.lifted += 1;
+        else if (std::holds_alternative<DefineBuiltin>(step))
+            records.builtins += 1;
+        else if (std::holds_alternative<DefineResourceType>(step))
+            records.resourceTypes += 1;
+    }
+    return records;
+}
+
 ComponentPlans buildPlans(validate::ValidatedComponent const& validated)
 {
     auto const& pool = validated.pool;
@@ -383,6 +413,7 @@ ComponentPlans buildPlans(validate::ValidatedComponent const& validated)
         plans.plans.push_back(PlanBuilder { validated, index, ordinals[scope] }.build(component));
         plans.plans.back().canBlock = canBlockOf(validated.types, plans.plans.back());
         plans.plans.back().threadUse = threadUseOf(plans.plans.back());
+        plans.plans.back().fixedRecords = fixedRecordsOf(plans.plans.back());
     }
     return plans;
 }

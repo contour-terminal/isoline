@@ -28,10 +28,12 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
   1 GiB), 16 MiB of live component values (`maxLiveValueBytes`; 256 MiB), 16,384 handles (`maxHandles`; 1,000,000) in
   1,000 component instances (`maxComponentInstances`; 10,000), and 65,536 exception values (`maxExceptionValues`;
   1,048,576). A guest that goes past one traps, and its request is answered 500
-  ([cli.md](docs/cli.md#the-memory-of-a-request)).
+  ([cli.md](docs/cli.md#the-memory-of-a-request)). And 64 MiB for the instances of its component (`maxInstanceBytes`):
+  a component whose instances take more is refused before the serve listens, with exit status 126.
 - **A store limits the bytes its module instances take**, to 1 GiB by default (`StoreLimits::maxInstanceBytes`,
-  `ISOLINE_LIMIT_INSTANCE_BYTES`): the references of their element segments, their exports, functions, globals and types.
-  Before, a component that instantiated one core module many times could take any number
+  `ISOLINE_LIMIT_INSTANCE_BYTES`): the references of their element segments, their exports, functions, globals and
+  types, and what a component's store keeps of its component instances, which `component::api::ComponentStore::used()`
+  reads. Before, a component that instantiated one core module many times could take any number
   ([embedding.md](docs/embedding.md)).
 - **`isoline run --invoke` initializes a reactor**: a core module that exports `_initialize`, and no `_start`, has it
   called once before the export that is invoked, as WASI's application ABI asks. A C++ module's global constructors
@@ -46,9 +48,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - **`read-via-stream` of `wasi:filesystem` reads a file to its end.** A component got the first 64 KiB of a longer
   file, and then the end of the stream, without an error.
 - **`--memory-budget` of `isoline serve` counts what a request may really take**: the whole stack of each of its threads,
-  the calls in progress of the interpreters, its tables, its live component values and handles, and the GC heap and
-  exceptions of a component that can use them. It counted 100 to 132 MiB, while a request could hold
-  500 MiB and more. A request counts for more now, so the default budget admits fewer at once: with compiled code 29
+  the calls in progress of the interpreters, its tables, its live component values and handles, the instances of its
+  component, and the GC heap and exceptions of a component that can use them. It counted 100 to 132 MiB, while a request
+  could hold 500 MiB and more. A request counts for more now, so the default budget admits fewer at once: with compiled code 29
   instead of 40, or 10 instead of 31 with `--mode deterministic`; with the interpreter 19 instead of 40
   ([cli.md](docs/cli.md#the-memory-of-a-request)). A `--memory-budget` that worked may now be below one request, and
   serve then exits 125 before it listens: the least is 140 MiB with compiled code, 391 MiB with `--mode deterministic`,

@@ -34,6 +34,7 @@ target_sources(isoline_component
         runtime/ComponentStore.cpp
         runtime/HostCalls.cpp
         runtime/PassedValues.cpp
+        runtime/RecordBytes.cpp
         runtime/Calls.cpp
         runtime/Waitables.cpp
         runtime/Streams.cpp
@@ -85,6 +86,7 @@ target_sources(isoline_component
             runtime/Growth.hpp
             runtime/CallSides.hpp
             runtime/PassedValues.hpp
+            runtime/RecordBytes.hpp
             runtime/GuestThreads.hpp
             runtime/Threads.hpp
             runtime/Scheduler.hpp

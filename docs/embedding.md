@@ -924,7 +924,10 @@ instantiation would exceed refuses it with `LimitExceeded`. The defaults:
 `maxInstanceBytes` counts what the store keeps of its module instances beside their memories' bytes and their
 tables' elements: each instance's index spaces, exports, data views and element segments (16 bytes an item, dropped
 segments included), and a record for every function, table, memory, global, tag and type, a host's as well. The
-count is an upper bound, the same in every engine and on every platform. An instantiation or a host function past it
+count is an upper bound, the same in every engine and on every platform. A component's store counts what it keeps of
+its component instances there too: an entry for every index of their index spaces and for every export, and a record
+for each instance, lifted or lowered function, built-in and resource type. `component::api::ComponentStore::used()`
+reads the count. An instantiation or a host function past it
 is refused; a global, table, memory or tag the host makes itself is counted, not refused.
 
 The block is generated from `runtime::LimitTable` and `StoreLimits {}`; `PublishedLimits.docsMatchTables`

@@ -162,7 +162,8 @@ struct StoreLimits
     /// How many bytes the records of the store's module instances may take: each instance's index spaces,
     /// element segments (16 bytes an item), data views and exports, and one record for every function, table,
     /// memory, global, tag and type of the store, a host's as well (InstanceBytes.hpp), but neither a
-    /// memory's bytes nor a table's elements, which have limits of their own. An upper bound, the same in
+    /// memory's bytes nor a table's elements, which have limits of their own; and, of a component store, what
+    /// it keeps of its component instances (component/runtime/RecordBytes.hpp). An upper bound, the same in
     /// every engine and on every platform, that only grows: no instance is removed, and a dropped segment is
     /// not taken off. Instantiation checks an instance's before it takes any of it.
     uint64_t maxInstanceBytes = uint64_t { 1 } << 30;

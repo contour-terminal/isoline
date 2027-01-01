@@ -41,10 +41,11 @@ enum class ServeLimit : uint8_t
     MaxLiveValueBytes,  ///< ComponentLimits::maxLiveValueBytes: the component values the host holds.
     MaxHandles,         ///< ComponentLimits::maxHandles: the handles of every instance together.
     MaxComponentInstances, ///< ComponentLimits::maxComponentInstances: the handle tables of the store.
+    MaxInstanceBytes,      ///< StoreLimits::maxInstanceBytes: the records of the component's instances.
 };
 
 /// The last ServeLimit enumerator; it must name whichever enumerator is listed last above.
-inline constexpr auto LastServeLimit = ServeLimit::MaxComponentInstances;
+inline constexpr auto LastServeLimit = ServeLimit::MaxInstanceBytes;
 
 /// One of serve's limits and its value.
 struct ServeLimitRow
@@ -124,6 +125,12 @@ inline constexpr auto ServeLimitRows = std::to_array<ServeLimitRow>({
       .name = "maxComponentInstances",
       .value = 1'000,
       .lower = lowerLimit<&component::ComponentLimits::maxComponentInstances> },
+    // A request pays for what its component takes of it (GuestUse::instanceBytes), which is known once the
+    // first store is made; this bounds that store too.
+    { .limit = ServeLimit::MaxInstanceBytes,
+      .name = "maxInstanceBytes",
+      .value = uint64_t { 64 } << 20,
+      .lower = lowerLimit<&runtime::StoreLimits::maxInstanceBytes> },
 });
 
 static_assert(meta::firstMisplacedRow<LastServeLimit>(ServeLimitRows, &ServeLimitRow::limit)
@@ -151,17 +158,21 @@ enum class ExceptionUse : uint8_t
     Throws,   ///< One has.
 };
 
-/// What a component's core modules can make a store hold, by their types and tags: the parts of
-/// worstCaseStoreBytes() that not every component has.
+/// What a component makes a store hold: the parts of worstCaseStoreBytes() that differ by component. The
+/// first two are read from its core modules' types and tags (guestUseOf()), the last from a store it is
+/// instantiated in.
 struct GuestUse
 {
     GcHeapUse gcHeap = GcHeapUse::None;           ///< The GC heap.
     ExceptionUse exceptions = ExceptionUse::None; ///< The exceptions.
+    /// What its instances take, api::Limit::InstanceBytes of a store they are in: every store's, as it is
+    /// counted by what is instantiated, and nothing is instantiated later.
+    uint64_t instanceBytes = 0;
 };
 
 /// What @p modules can make a store hold.
 /// @param modules Every core module of a component (api::Component::coreModules()).
-/// @return It.
+/// @return It, but for its instances, which the modules do not tell.
 [[nodiscard]] GuestUse guestUseOf(std::span<api::Module const> modules) noexcept;
 
 /// The most host memory one request's store may take for its guest and for its wasi:http objects, under
@@ -169,16 +180,17 @@ struct GuestUse
 /// its declared maximum, which the cap bounds); the whole stack of every fiber the limits allow, since a
 /// stack keeps the pages it ever touched; on an interpreter, whose frames are on the heap, the most its
 /// invocations hold (heapBytesBound()); its live component values, its handles and what those name; the GC
-/// heap and the exceptions, where the component can have any (@p use); and its fields, requests and responses
-/// at WasiLimits::maxHttpHostBytes.
+/// heap and the exceptions, where the component can have any (@p use); what its instances take (@p use); and
+/// its fields, requests and responses at WasiLimits::maxHttpHostBytes.
 ///
 /// Not counted: what a grow of a memory or a table holds beside its new size, which is the old storage while
 /// it is copied, on the loop's one thread and so of one store at a time, and room the vector reserves ahead
-/// and has not touched.
+/// and has not touched; and the objects of the store itself, of its WASI context and of the functions it
+/// imports, which no guest adds to.
 /// @param component The component limits.
 /// @param engine The engine's configuration.
 /// @param wasi The WASI limits of the request's context.
-/// @param use What the component's code can make it hold.
+/// @param use What the component makes it hold.
 /// @return The bytes.
 [[nodiscard]] uint64_t worstCaseStoreBytes(component::ComponentLimits const& component,
                                            api::EngineConfig const& engine,

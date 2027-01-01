@@ -129,7 +129,8 @@ uint64_t worstCaseStoreBytes(component::ComponentLimits const& component,
     auto const exceptions =
         use.exceptions == ExceptionUse::Throws ? runtime::Store::exceptionBytesBound(store) : 0;
     return store.maxMemoryBytes + tables + stacks + frameHeapBytesOf(component, engine)
-           + component.maxLiveValueBytes + handles + gcHeap + exceptions + uint64_t { wasi.maxHttpHostBytes };
+           + component.maxLiveValueBytes + handles + gcHeap + exceptions + use.instanceBytes
+           + uint64_t { wasi.maxHttpHostBytes };
 }
 
 ServeAdmission::ServeAdmission(core::net::EventLoop& loop, AdmissionBounds bounds) noexcept:

@@ -207,6 +207,18 @@ TEST_CASE("ComponentVerbs.instantiateRefusalRows")
         Row { runtime::InstantiationFailure { .kind = runtime::InstantiationFailureKind::LimitExceeded },
               Refusal::EngineRefused,
               "the component cannot be instantiated" },
+        Row { runtime::InstantiationFailure {
+                  .kind = runtime::InstantiationFailureKind::CoreInstantiation,
+                  .detail = isoline::api::InstantiateError { isoline::api::LimitExceeded {
+                      isoline::api::Limit::InstanceBytes } } },
+              Refusal::EngineRefused,
+              "the component cannot be instantiated: instance bytes limit exceeded" },
+        Row { runtime::InstantiationFailure { .kind = runtime::InstantiationFailureKind::CoreDefinition,
+                                              .detail =
+                                                  isoline::api::DefineError { isoline::api::LimitExceeded {
+                                                      isoline::api::Limit::Functions } } },
+              Refusal::EngineRefused,
+              "the component cannot be instantiated: functions limit exceeded" },
         Row { isoline::api::EngineMismatch {},
               Refusal::InternalError,
               "internal error: the instantiation was refused" },

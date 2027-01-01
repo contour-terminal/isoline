@@ -1009,6 +1009,11 @@ std::shared_ptr<isoline::api::Interrupter> const& ComponentStore::interrupter() 
     return _state->runtime.coreStore().interrupter();
 }
 
+uint64_t ComponentStore::used(isoline::api::Limit limit) const noexcept
+{
+    return _state == nullptr ? 0 : _state->runtime.coreStore().used(limit);
+}
+
 std::expected<ResourceValue, canonical::Trap> ComponentStore::hostResource(HostResourceType const& type,
                                                                            uint32_t rep,
                                                                            canonical::Ownership ownership)

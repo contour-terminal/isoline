@@ -2131,6 +2131,7 @@ src/isoline/component/runtime/HostEnds.cpp                100.00 85.71
 src/isoline/component/runtime/HostEnds.hpp                100.00 -
 src/isoline/component/runtime/PassedValues.cpp            96.66 94.11
 src/isoline/component/runtime/PassedValues.hpp            100.00 100.00
+src/isoline/component/runtime/RecordBytes.hpp             100.00 -
 src/isoline/component/runtime/Resources.cpp               100.00 89.65
 # component/runtime/Resources.hpp's branches lowered from 100.00 (P12, resources of an i64 representation):
 # hostRepresentation()'s Require that a host's fits 32 bits, whose failing side ends the process.

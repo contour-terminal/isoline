@@ -21,10 +21,12 @@
 #include <string>
 #include <string_view>
 #include <utility>
+#include <variant>
 #include <vector>
 
 #include "AllocationCounter.hpp"
 #include <isoline/api/Engine.hpp>
+#include <isoline/api/Store.hpp>
 #include <isoline/cli/ServeBounds.hpp>
 #include <isoline/component/Features.hpp>
 #include <isoline/component/Limits.hpp>
@@ -421,6 +423,74 @@ TEST_CASE("ServeMemory.everyPartHoldsWhatFillsIt")
             CHECK(held >= part / 4);
             CHECK_FALSE(heldFor(harness, limits, hoard.past).has_value());
         }
+}
+
+namespace
+{
+
+/// A component that instantiates one core module @p times times, of @p items passive element items: a byte
+/// each in its binary, and a reference of 16 bytes in each instance.
+[[nodiscard]] std::vector<std::byte> repeatedItems(uint32_t items, uint32_t times)
+{
+    auto text = std::string { "(component (core module $many (func) (elem func" };
+    for ([[maybe_unused]] auto const item: std::views::iota(uint32_t { 0 }, items))
+        text += " 0";
+    text += "))\n";
+    for ([[maybe_unused]] auto const instance: std::views::iota(uint32_t { 0 }, times))
+        text += "(core instance (instantiate $many))\n";
+    return componentOfText(text + ")");
+}
+
+} // namespace
+
+// The memory of a component's own instances, which its modules do not show: 20 instances of 1,265,000 items
+// take 386 MiB, more than all that was counted for a request with compiled code. Serve's limit refuses them
+// before it holds more than that limit, and what it lets through is counted as the first store measured it.
+TEST_CASE("ServeMemory.instancesOfOneModuleAreCounted")
+{
+    constexpr auto Times = uint32_t { 20 };
+    auto limits = isoline::component::ComponentLimits {};
+    auto storeLimits = isoline::api::StoreLimits {};
+    isoline::cli::applyServeLimits(limits, storeLimits);
+    for (auto const engineKind: enginesWithCompiled())
+    {
+        CAPTURE(std::to_underlying(engineKind));
+        auto options = asyncOptions(engineKind);
+        options.storeLimits = storeLimits;
+        options.limits = limits;
+        {
+            auto harness = Harness { repeatedItems(1'265'000, Times), options };
+            auto const scope = AllocationScope {};
+            auto const refused = harness.instantiate();
+            auto const peak = scope.peakBytes();
+            CAPTURE(peak);
+            REQUIRE_FALSE(refused.has_value());
+            auto const* const error = std::get_if<isoline::api::InstantiateError>(&refused.error().detail);
+            REQUIRE(error != nullptr);
+            auto const* const exceeded = std::get_if<isoline::api::LimitExceeded>(error);
+            REQUIRE(exceeded != nullptr);
+            CHECK(exceeded->limit == isoline::api::Limit::InstanceBytes);
+            CHECK(peak <= storeLimits.maxInstanceBytes);
+        }
+        {
+            auto harness = Harness { repeatedItems(200'000, Times), options };
+            auto const counted = [&](isoline::cli::GuestUse use) {
+                return isoline::cli::worstCaseStoreBytes(
+                    limits, engineConfigOf(engineKind, storeLimits), isoline::wasi::WasiLimits {}, use);
+            };
+            auto use = isoline::cli::guestUseOf(harness.component->coreModules());
+            auto const withoutInstances = counted(use);
+            auto const scope = AllocationScope {};
+            REQUIRE(harness.instantiate().has_value());
+            auto const held = scope.peakBytes();
+            use.instanceBytes = harness.store->coreStore().used(isoline::api::Limit::InstanceBytes);
+            auto const part = counted(use) - withoutInstances;
+            CAPTURE(held, part);
+            CHECK(held >= uint64_t { 200'000 } * Times * 16);
+            // A store's count has the part-empty blocks of its lists too, whatever it instantiates.
+            CHECK(held <= part + isoline::component::runtime::ComponentStore::listSlackBytesBound());
+        }
+    }
 }
 
 // The handle tables of a store: however the handles are spread over its instances, each table with one holds
