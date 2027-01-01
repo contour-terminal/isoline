@@ -640,6 +640,35 @@ TEST_CASE("HttpMemory.manyFields")
     CHECK(scope.peakBytes() <= 2 * wasiLimits.maxHttpHostBytes);
 }
 
+// A fields whose entries a guest deleted holds no room for them: their bytes are given back to the store's
+// budget, and a guest may keep as many fields as it has handles.
+TEST_CASE("HttpMemory.emptiedFields")
+{
+    constexpr auto Fields = std::size_t { 200 };
+    auto rig = HttpRig {};
+    auto owns = std::vector<typed::Own<isoline::wasi::generated::http::types::IFields>> {};
+    owns.reserve(Fields);
+    auto const before = isoline::testing::allocationCounts().liveBytes;
+    for ([[maybe_unused]] auto const each: std::views::iota(std::size_t { 0 }, Fields))
+    {
+        auto& fields = rig.fieldsOf(owns.emplace_back(rig.newFields()));
+        for ([[maybe_unused]] auto const entry:
+             std::views::iota(std::size_t { 0 }, FieldsLimits {}.maxEntries))
+        {
+            auto const appended = fields.append(rig.call(), "v", FieldValue {});
+            REQUIRE(appended.has_value());
+            REQUIRE(appended->has_value());
+        }
+        auto const removed = fields.deleteFunction(rig.call(), "v");
+        REQUIRE(removed.has_value());
+        REQUIRE(removed->has_value());
+    }
+    auto const held = (isoline::testing::allocationCounts().liveBytes - before) / Fields;
+    CAPTURE(held);
+    // Itself, its handle and its place in the store; the room of its 100 entries alone is over 5,000 bytes.
+    CHECK(held <= 1'024);
+}
+
 TEST_CASE("HttpMemory.trailerBomb")
 {
     // A chunked response whose trailer section is a mebibyte: its head and body are taken, the trailers are

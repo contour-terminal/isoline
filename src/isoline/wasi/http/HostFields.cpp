@@ -109,17 +109,26 @@ namespace
         return FieldsChange { .addedBytes = bytes, .addedEntries = 1, .longestLine = bytes };
     }
 
-    /// Removes @p data's entries named @p name.
+    /// Removes @p data's entries named @p name, and the room they took: their charge is given back, and a
+    /// guest may keep the fields, and thousands like it.
     /// @return Their values, in order.
     std::vector<FieldValue> eraseNamed(FieldsData& data, std::string_view name)
     {
-        data.bytes -= bytesNamed(data, name);
+        auto const count = countNamed(data, name);
         auto values = std::vector<FieldValue> {};
+        if (count == 0)
+            return values;
+        // Both at their size first, so that nothing can fail once an entry has moved.
+        values.reserve(count);
+        auto kept = std::vector<FieldEntry> {};
+        kept.reserve(data.entries.size() - count);
+        data.bytes -= bytesNamed(data, name);
         for (auto& entry: data.entries)
             if (equalsIgnoringCase(entry.name, name))
                 values.push_back(std::move(entry.value));
-        std::erase_if(data.entries,
-                      [name](FieldEntry const& entry) { return equalsIgnoringCase(entry.name, name); });
+            else
+                kept.push_back(std::move(entry));
+        data.entries = std::move(kept);
         return values;
     }
 

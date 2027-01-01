@@ -59,6 +59,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - **The headers a peer sent count against `maxHttpHostBytes`** (4 MiB for each store), as the guest's own do: those of
   the request, of the responses to its own requests, of trailers, and every clone of them. A guest could keep any number.
   Past the limit `send` answers `internal-error`, and a clone traps.
+- **What a guest gave back no longer stays in the host's memory**: a subtask that returned the handles lent to it kept
+  the list of them until it was dropped, and a wasi:http `fields` kept the room of its deleted entries. A guest that kept
+  thousands of either made the host hold hundreds of MiB that no limit counted.
 - **`isoline serve` no longer crashes when it is stopped while a request waits for a store**
   (`--max-concurrent-requests`, `--memory-budget`). Such a request may still be served within `--drain-timeout`, and is
   refused after it.

@@ -493,6 +493,120 @@ TEST_CASE("ServeMemory.instancesOfOneModuleAreCounted")
     }
 }
 
+namespace
+{
+
+/// The handles each call of KeptSubtasks lends.
+constexpr auto LentHandles = uint32_t { 2'000 };
+
+/// A component whose export `f` calls a nested component's async function as often as it is told, each time
+/// with a list that lends it one handle LentHandles times. The function yields before it returns, so each
+/// call is a subtask; `f` waits for its event, and keeps it.
+constexpr auto KeptSubtasks = std::string_view { R"((component
+  (component $Callee
+    (type $r' (resource (rep i32)))
+    (export $r "r" (type $r'))
+    (core module $libc
+      (memory (export "mem") 1)
+      (func (export "realloc") (param i32 i32 i32 i32) (result i32) (i32.const 0)))
+    (core instance $libc (instantiate $libc))
+    (alias core export $libc "mem" (core memory $mem))
+    (alias core export $libc "realloc" (core func $realloc))
+    (core func $new (canon resource.new $r'))
+    (core func $task.return (canon task.return))
+    (core module $m
+      (import "" "new" (func $new (param i32) (result i32)))
+      (import "" "task.return" (func $task.return))
+      (func (export "make") (result i32) (call $new (i32.const 7)))
+      (func (export "f") (param i32 i32) (result i32) (i32.const 1))
+      (func (export "cb") (param i32 i32 i32) (result i32) (call $task.return) (i32.const 0)))
+    (core instance $i (instantiate $m (with "" (instance
+      (export "new" (func $new))
+      (export "task.return" (func $task.return))))))
+    (func (export "make") (result (own $r)) (canon lift (core func $i "make")))
+    (func (export "f") async (param "lent" (list (borrow $r)))
+      (canon lift (core func $i "f") async (memory $mem) (realloc (core func $realloc)) (callback (core func $i "cb")))))
+  (instance $callee (instantiate $Callee))
+  (core module $libc (memory (export "mem") 1))
+  (core instance $libc (instantiate $libc))
+  (alias core export $libc "mem" (core memory $mem))
+  (core func $make (canon lower (func $callee "make")))
+  (core func $lend (canon lower (func $callee "f") async (memory $mem)))
+  (core func $set-new (canon waitable-set.new))
+  (core func $join (canon waitable.join))
+  (core func $wait (canon waitable-set.wait (memory $mem)))
+  (core module $m
+    (import "" "mem" (memory 1))
+    (import "" "make" (func $make (result i32)))
+    (import "" "lend" (func $lend (param i32 i32) (result i32)))
+    (import "" "set-new" (func $set-new (result i32)))
+    (import "" "join" (func $join (param i32 i32)))
+    (import "" "wait" (func $wait (param i32 i32) (result i32)))
+    (func (export "f") (param $count i32) (result i32)
+      (local $done i32) (local $handle i32) (local $set i32)
+      (local.set $handle (call $make))
+      (local.set $set (call $set-new))
+      (loop $fill
+        (i32.store (i32.mul (local.get $done) (i32.const 4)) (local.get $handle))
+        (local.set $done (i32.add (local.get $done) (i32.const 1)))
+        (br_if $fill (i32.lt_u (local.get $done) (i32.const 2000))))
+      (local.set $done (i32.const 0))
+      (loop $next
+        (call $join
+          (i32.shr_u (call $lend (i32.const 0) (i32.const 2000)) (i32.const 4))
+          (local.get $set))
+        ;; The subtask's event, RETURNED.
+        (if (i32.ne (call $wait (local.get $set) (i32.const 32768)) (i32.const 1)) (then (unreachable)))
+        (if (i32.ne (i32.load (i32.const 32772)) (i32.const 2)) (then (unreachable)))
+        (local.set $done (i32.add (local.get $done) (i32.const 1)))
+        (br_if $next (i32.lt_u (local.get $done) (local.get $count))))
+      (local.get $count)))
+  (core instance $i (instantiate $m (with "" (instance
+    (export "mem" (memory $mem))
+    (export "make" (func $make))
+    (export "lend" (func $lend))
+    (export "set-new" (func $set-new))
+    (export "join" (func $join))
+    (export "wait" (func $wait))))))
+  (func (export "f") async (param "count" u32) (result u32) (canon lift (core func $i "f")))))" };
+static_assert(LentHandles == 2'000, "KeptSubtasks names LentHandles by its value");
+
+} // namespace
+
+// A subtask that was lent handles and has returned them gives back their part of the handles' limit, so it
+// holds no room for them either, however many such subtasks the guest keeps.
+TEST_CASE("ServeMemory.keptSubtasksHoldNoLenders")
+{
+    using isoline::component::runtime::Subtask;
+    constexpr auto Kept = uint32_t { 200 };
+    auto limits = isoline::component::ComponentLimits {};
+    auto storeLimits = isoline::api::StoreLimits {};
+    isoline::cli::applyServeLimits(limits, storeLimits);
+    for (auto const engineKind: enginesWithCompiled())
+    {
+        auto options = asyncOptions(engineKind);
+        options.storeLimits = storeLimits;
+        options.limits = limits;
+        auto const harness = Harness { componentOfText(std::string { KeptSubtasks }), options };
+        auto const one = heldFor(harness, limits, 1);
+        auto const many = heldFor(harness, limits, 1 + Kept);
+        REQUIRE(one.has_value());
+        REQUIRE(many.has_value());
+        auto const held = *many - *one;
+        // Each subtask's own bytes are live values; the rest is what a handle is counted at, and what MSVC's
+        // debug STL allocates for each container: 16 bytes, for a few of them in a subtask.
+        constexpr auto DebugContainerBytes = uint64_t { 4 } * 16;
+        auto const counted = isoline::component::runtime::handleTableBytesBound(Kept, 1)
+                             + (uint64_t { Kept }
+                                * (sizeof(Subtask) + isoline::component::runtime::UnchargedWaitableBytes
+                                   + DebugContainerBytes));
+        CAPTURE(std::to_underlying(engineKind), held, counted);
+        CHECK(held <= counted);
+        // The test shows it: the handles lent are many times what a subtask may hold.
+        CHECK(uint64_t { Kept } * LentHandles * sizeof(isoline::component::runtime::Lender) > 8 * counted);
+    }
+}
+
 // The handle tables of a store: however the handles are spread over its instances, each table with one holds
 // its first chunk whole.
 TEST_CASE("ServeMemory.handleTablesHoldWhatTheyAreCountedAt")
