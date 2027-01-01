@@ -7,13 +7,17 @@
 
 #include <catch2/catch_test_macros.hpp>
 
+#include <algorithm>
 #include <array>
 #include <cstddef>
 #include <cstdint>
 #include <expected>
+#include <format>
 #include <memory>
 #include <optional>
+#include <ranges>
 #include <set>
+#include <span>
 #include <string>
 #include <string_view>
 #include <tuple>
@@ -24,6 +28,7 @@
 #include <isoline/component/api/Bindings.hpp>
 #include <isoline/component/api/ComponentStore.hpp>
 #include <isoline/wasi/HostFailures.hpp>
+#include <isoline/wasi/Pump.hpp>
 #include <isoline/wasi/filesystem/ErrorMapping.hpp>
 #include <isoline/wasi/filesystem/HostDescriptor.hpp>
 #include <isoline/wasi/testing/CliGuest.hpp>
@@ -182,6 +187,38 @@ TEST_CASE("Descriptor.readViaStreamFromOffset")
     CHECK(world.bytesAt(7) == "3456789");
     CHECK(statusOf(valueOf(world.rig.call("read", { 100 }))) == CopyStatus::Dropped);
     CHECK(valueOf(world.rig.call("future")) == 0);
+}
+
+// A file is read to its end, chunk by chunk, also where its last chunk is a full one; only the last chunk
+// ends the stream.
+TEST_CASE("Descriptor.fileSourceReadsToTheEnd")
+{
+    struct Row
+    {
+        std::string_view text;
+        std::vector<std::string_view> chunks; ///< What reads of four bytes give; the last ends the stream.
+    };
+    for (auto const& row: { Row { .text = "", .chunks = { "" } },
+                            Row { .text = "0123", .chunks = { "0123" } },
+                            Row { .text = "0123456789", .chunks = { "0123", "4567", "89" } },
+                            Row { .text = "0123456789ab", .chunks = { "0123", "4567", "89ab" } } })
+    {
+        INFO(std::format("the file: '{}'", row.text));
+        auto fixture = WasiFixture {};
+        fixture.files().model().addFile("f", row.text);
+        auto root = fixture.files().root();
+        auto file = fixture.run(
+            root->openAt(fs::SymlinkPolicy::NoFollow, "f", fs::OpenFlags::None, fs::DescriptorFlags::Read));
+        REQUIRE(file.has_value());
+        auto source = filesystem::FileSource { std::shared_ptr<fs::IDescriptor> { std::move(*file) }, 0 };
+        for (auto const index: std::views::iota(std::size_t { 0 }, row.chunks.size()))
+        {
+            auto const chunk = fixture.run(source.read(4));
+            REQUIRE(chunk.has_value());
+            CHECK(std::ranges::equal(chunk->bytes, std::as_bytes(std::span { row.chunks[index] })));
+            CHECK((chunk->end == ChunkEnd::Reached) == (index + 1 == row.chunks.size()));
+        }
+    }
 }
 
 TEST_CASE("Descriptor.neverReadIsBounded")
