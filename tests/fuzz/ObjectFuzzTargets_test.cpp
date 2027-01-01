@@ -238,6 +238,7 @@ TEST_CASE("ObjectFuzzTargets.aCoreModuleWhoseHashDiffersFromItsBytesIsNoObject",
 namespace
 {
 
+using isoline::fuzz::objects::GrowthPeriod;
 using isoline::fuzz::objects::mutateObjectInput;
 using isoline::fuzz::objects::PlainMutationPeriod;
 
@@ -249,6 +250,14 @@ std::size_t flipAndMark(std::uint8_t* data, std::size_t size, std::size_t maxSiz
     if (size < maxSize)
         data[size++] = 0x5A;
     return size;
+}
+
+/// flipAndMark() under LLVMFuzzerMutate's precondition, whose breach ends libFuzzer: a buffer of no bytes at
+/// all is never handed over.
+std::size_t flipWhereThereIsRoom(std::uint8_t* data, std::size_t size, std::size_t maxSize)
+{
+    CHECK(maxSize > 0);
+    return flipAndMark(data, size, maxSize);
 }
 
 /// @return @p seed behind its mode byte, in a buffer with room for @p spare more bytes.
@@ -576,5 +585,54 @@ TEST_CASE("ObjectFuzzTargets.aMutantThatWouldOutgrowTheCallersBufferIsMutatedPla
             mutateObjectInput(fixture, buffer.data(), buffer.size(), buffer.size(), seed, &flipAndMark);
         CHECK(size == buffer.size()); // flipAndMark has no room to append
         CHECK(buffer[0] == 0xFE);     // it is the plain mutation: the mode byte flipped
+    }
+}
+
+TEST_CASE("ObjectFuzzTargets.theMutatorIsNeverHandedABufferOfNoBytes", "[fuzz][object]")
+{
+    auto const fixture = makeObjectFixture();
+    if (!fixture.engine)
+        SKIP("this host runs no compiled code");
+    auto const accepted = isoline::cache::acceptFromTrustedChannel(loadSeed(fixture, "load-0"), {});
+    REQUIRE(accepted.has_value());
+    auto const& view = accepted->view();
+    // Most mutations leave a section no room to grow, and then an empty one has nothing to mutate. Two
+    // sections beside the module hash's id 1, the first empty: count; id, length; id, length, body. And a
+    // payload of nothing.
+    auto const payloads = std::array {
+        std::vector { std::byte { 2 },
+                      std::byte { 2 },
+                      std::byte { 0 },
+                      std::byte { 3 },
+                      std::byte { 1 },
+                      std::byte { 7 } },
+        std::vector<std::byte> {},
+    };
+    for (auto const& payload: payloads)
+    {
+        auto const sealed = isoline::cache::sealObject(
+            fixture.key,
+            isoline::cache::ObjectContents { .source = view.source,
+                                             .identity = fixture.engine->identity(),
+                                             .moduleBytes = view.moduleBytes,
+                                             .payload = payload });
+        // Every section, with and without room to grow.
+        for (auto const seed: std::views::iota(1U, PlainMutationPeriod * GrowthPeriod * 4))
+        {
+            INFO(payload.size() << " bytes of payload, seed " << seed);
+            auto buffer = inputOf(1, sealed.bytes(), 8);
+            auto const size = mutateObjectInput(fixture,
+                                                buffer.data(),
+                                                sealed.bytes().size() + 1,
+                                                buffer.size(),
+                                                seed,
+                                                &flipWhereThereIsRoom);
+            CHECK(size > 1);
+            CHECK(size <= buffer.size());
+            // The section that has bytes is mutated in the empty one's place.
+            if (!payload.empty())
+                CHECK(!std::ranges::equal(std::as_bytes(std::span { buffer }.subspan(1, size - 1)),
+                                          sealed.bytes()));
+        }
     }
 }
