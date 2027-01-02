@@ -2,7 +2,17 @@
 #include <isoline/cli/ServeBounds.hpp>
 
 #include <algorithm>
-#include <limits>
+#include <variant>
+
+#include <isoline/component/canonical/Layout.hpp>
+#include <isoline/component/runtime/ComponentStore.hpp>
+#include <isoline/component/runtime/HandleTable.hpp>
+#include <isoline/component/runtime/Waitables.hpp>
+#include <isoline/interpreter/Interpreter.hpp>
+#include <isoline/reference/ReferenceInterpreter.hpp>
+#include <isoline/runtime/RefSlot.hpp>
+#include <isoline/runtime/Store.hpp>
+#include <isoline/wasi/StandardStreams.hpp>
 
 namespace isoline::cli
 {
@@ -36,20 +46,41 @@ namespace
     /// How often a queued request looks whether it is its turn.
     constexpr auto QueuePoll = std::chrono::milliseconds { 1 };
 
-    /// The field @p limit sets, in @p component or @p engine.
-    [[nodiscard]] uint64_t& fieldOf(ServeLimit limit,
-                                    component::ComponentLimits& component,
-                                    api::EngineConfig& engine,
-                                    uint64_t& threads) noexcept
+    /// The fibers a store may have at once: maxThreads, or fewer where their stacks' budget, which each is
+    /// charged its host reserve against, holds fewer.
+    [[nodiscard]] uint64_t fibersOf(component::ComponentLimits const& component) noexcept
     {
-        switch (limit)
+        return std::min(uint64_t { component.maxThreads },
+                        component.maxFiberStackBytes
+                            / std::max(component.fiberHostReserveBytes, uint64_t { 1 }));
+    }
+
+    /// The most heap the frames of a store's guest code take on @p engine: none where they are on the native
+    /// stack.
+    [[nodiscard]] uint64_t frameHeapBytesOf(component::ComponentLimits const& component,
+                                            api::EngineConfig const& engine) noexcept
+    {
+        auto const& store = engine.store;
+        // Every fiber's nesting, and that of the loop's thread, whose stack no fiber's fitting narrows.
+        auto const invocations =
+            (fibersOf(component) * component::runtime::fiberNestingOf(engine, component).nesting)
+            + std::min(component.maxNestedCalls, store.maxNestedInvocations);
+        switch (engine.engine)
         {
-            case ServeLimit::MaxThreads: return threads;
-            case ServeLimit::MaxFiberStackBytes: return component.maxFiberStackBytes;
-            case ServeLimit::MaxMemoryBytes: return engine.store.maxMemoryBytes;
-            case ServeLimit::MaxTableElements: break;
+            case api::ExecutionEngine::Compiled: break;
+            case api::ExecutionEngine::Interpreter:
+                // The component model calls core functions of at most MaxFlatResults results.
+                return interpreter::heapBytesBound(
+                    { .maxStackValues = store.maxStackValues,
+                      .maxCallDepth = store.maxCallDepth,
+                      .invocations = invocations,
+                      .resultsPerInvocation = component::canonical::MaxFlatResults });
+            case api::ExecutionEngine::Reference:
+                return reference::heapBytesBound({ .maxStackValues = store.maxStackValues,
+                                                   .maxCallDepth = store.maxCallDepth,
+                                                   .invocations = invocations });
         }
-        return engine.store.maxTableElements;
+        return 0;
     }
 
     /// The stores @p bounds allow at once.
@@ -62,30 +93,73 @@ namespace
     }
 } // namespace
 
-void applyServeLimits(component::ComponentLimits& component, api::EngineConfig& engine) noexcept
+void applyServeLimits(component::ComponentLimits& component,
+                      runtime::StoreLimits& store,
+                      wasi::WasiLimits& wasi) noexcept
 {
-    auto threads = uint64_t { component.maxThreads };
     for (auto const& row: ServeLimitRows)
-    {
-        auto& field = fieldOf(row.limit, component, engine, threads);
-        field = std::min(field, row.value);
-    }
-    component.maxThreads =
-        static_cast<uint32_t>(std::min<uint64_t>(threads, std::numeric_limits<uint32_t>::max()));
+        row.lower(component, store, wasi, row.value);
+}
+
+GuestUse guestUseOf(std::span<api::Module const> modules) noexcept
+{
+    auto const allocates = [](api::Module const& module) {
+        return std::ranges::any_of(module.types(), [](api::SubType const& type) {
+            return !std::holds_alternative<api::FuncType>(type.composite);
+        });
+    };
+    auto const throws = [](api::Module const& module) {
+        return module.tagCount() != 0;
+    };
+    return GuestUse {
+        .gcHeap = std::ranges::any_of(modules, allocates) ? GcHeapUse::Allocates : GcHeapUse::None,
+        .exceptions = std::ranges::any_of(modules, throws) ? ExceptionUse::Throws : ExceptionUse::None,
+    };
 }
 
 uint64_t worstCaseStoreBytes(component::ComponentLimits const& component,
                              api::EngineConfig const& engine,
-                             wasi::WasiLimits const& wasi) noexcept
+                             wasi::WasiLimits const& wasi,
+                             GuestUse use) noexcept
 {
-    auto const perFiber = engine.nativeStackBytes + component.fiberHostReserveBytes;
-    auto const fibers = std::min(component.maxFiberStackBytes, uint64_t { component.maxThreads } * perFiber);
-    return engine.store.maxMemoryBytes + fibers + uint64_t { wasi.maxHttpHostBytes };
+    auto const& store = engine.store;
+    auto const stacks = fibersOf(component) * component::runtime::fiberStackBytesOf(engine, component);
+    auto const tables = store.maxTableElements * sizeof(runtime::RefSlot);
+    auto const handles =
+        component::runtime::handleTableBytesBound(component.maxHandles, component.maxComponentInstances)
+        + (component.maxHandles * component::runtime::UnchargedWaitableBytes);
+    auto const gcHeap = use.gcHeap == GcHeapUse::Allocates ? store.maxGcHeapBytes : 0;
+    auto const exceptions =
+        use.exceptions == ExceptionUse::Throws ? runtime::Store::exceptionBytesBound(store) : 0;
+    return store.maxMemoryBytes + tables + stacks + frameHeapBytesOf(component, engine)
+           + component.maxLiveValueBytes + handles + gcHeap + exceptions + use.instanceBytes
+           + component::runtime::ComponentStore::listSlackBytesBound() + uint64_t { wasi.maxHttpHostBytes }
+           + uint64_t { wasi.maxStreamHostBytes } + wasi::outputQueueBytesBound(wasi.maxOutputBacklog);
 }
 
 ServeAdmission::ServeAdmission(core::net::EventLoop& loop, AdmissionBounds bounds) noexcept:
     _loop { &loop }, _bounds { bounds }, _slots { slotsOf(bounds) }
 {
+}
+
+uint64_t ServeAdmission::leftoverBytes()
+{
+    auto total = uint64_t { 0 };
+    std::erase_if(_leftovers, [&total](LeftoverBytes const& leftover) {
+        auto const bytes = leftover();
+        total += bytes;
+        return bytes == 0;
+    });
+    return total;
+}
+
+bool ServeAdmission::hasRoom()
+{
+    if (_live >= _slots || (_closesAt && _loop->clock().now() >= *_closesAt))
+        return false;
+    // One more store fits: _slots says so.
+    auto const stores = (uint64_t { _live } + 1) * _bounds.perStoreBytes;
+    return _bounds.perStoreBytes == 0 || leftoverBytes() <= _bounds.memoryBudget - stores;
 }
 
 core::async::Task<std::optional<AdmissionSlot>> ServeAdmission::admit()
@@ -122,8 +196,10 @@ AdmissionSlot::AdmissionSlot(ServeAdmission& admission) noexcept: _admission { &
 
 AdmissionSlot::~AdmissionSlot()
 {
-    if (_admission != nullptr)
-        --_admission->_live;
+    if (_admission == nullptr)
+        return;
+    --_admission->_live;
+    _admission->_leftovers.splice(_admission->_leftovers.end(), _leftovers);
 }
 
 } // namespace isoline::cli

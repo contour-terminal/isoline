@@ -25,6 +25,7 @@
 #include <isoline/meta/Check.hpp>
 #include <isoline/runtime/Abrupt.hpp>
 #include <isoline/runtime/ConstantExpression.hpp>
+#include <isoline/runtime/InstanceBytes.hpp>
 #include <isoline/runtime/Interrupt.hpp>
 #include <isoline/runtime/Limits.hpp>
 #include <isoline/runtime/ModuleCode.hpp>
@@ -309,7 +310,7 @@ namespace
 
         /// What the module's own entities claim of the store's limits: its defined memories and
         /// tables with their minimum sizes, the types the store does not hold yet, its tags and its
-        /// functions.
+        /// functions and globals, and its own bytes.
         [[nodiscard]] InstanceDemand demand() const noexcept
         {
             auto demand = InstanceDemand { .memories = module().memories.size(),
@@ -318,7 +319,10 @@ namespace
                                            .tableElements = 0,
                                            .typeUnits = _newTypeUnits,
                                            .tags = module().tags.size(),
-                                           .functions = module().functions.size() };
+                                           .functions = module().functions.size(),
+                                           .types = _pendingKinds.size(),
+                                           .globals = module().globals.size(),
+                                           .ownBytes = instanceBytesOf(module()) };
             for (auto const& memory: module().memories)
                 demand.memoryBytes = saturatingAdd(demand.memoryBytes, minimumBytes(memory));
             for (auto const& table: module().tables)
@@ -337,7 +341,8 @@ namespace
                 return std::unexpected { linked.error() };
             if (auto const admitted = _executor.admitModule(_store, _code.get()); !admitted)
                 return std::unexpected { admitted.error() };
-            if (auto const fits = _store.checkInstanceDemand(demand()); !fits)
+            _demand = demand();
+            if (auto const fits = _store.checkInstanceDemand(_demand); !fits)
                 return std::unexpected { InstantiationError { fits.error() } };
             // The functions' dispatch rows, committed before anything is added: rows committed for an
             // instantiation that fails later are only the store's room for the next one.
@@ -355,6 +360,21 @@ namespace
                                             .elements = {},
                                             .data = {},
                                             .exports = {} };
+            // Each list at its size at once: what instanceBytesOf() counts leaves no spare room.
+            auto imported = std::array<std::size_t, binary::ExternKindCount> {};
+            for (auto const& value: _imports)
+                ++imported[std::to_underlying(value.kind)];
+            auto const reserve = [&](std::vector<uint32_t>& space, ExternKind kind, std::size_t defined) {
+                space.reserve(imported[std::to_underlying(kind)] + defined);
+            };
+            reserve(pending.functions, ExternKind::Func, module().functions.size());
+            reserve(pending.tables, ExternKind::Table, module().tables.size());
+            reserve(pending.memories, ExternKind::Memory, module().memories.size());
+            reserve(pending.globals, ExternKind::Global, module().globals.size());
+            reserve(pending.tags, ExternKind::Tag, module().tags.size());
+            pending.elements.reserve(module().elements.size());
+            pending.data.reserve(module().data.size());
+            pending.exports.reserve(module().exports.size());
             for (auto const& value: _imports)
                 indexSpace(pending, value.kind).push_back(value.address);
             return pending;
@@ -388,7 +408,7 @@ namespace
                 })
                 .and_then([&] {
                     internTypes();
-                    _address = _store.addModuleInstance(std::move(pending));
+                    _address = _store.addModuleInstance(std::move(pending), _demand.ownBytes);
                     allocateFunctions();
                     allocateTags();
                     return allocateGlobals();
@@ -449,7 +469,7 @@ namespace
         {
             // A shared memory's clamp leaves the later memories their minimum bytes, which the demand counted
             // (checkInstanceDemand()), so that it does not take them in its stead.
-            auto laterBytes = demand().memoryBytes;
+            auto laterBytes = _demand.memoryBytes;
             for (auto const& type: module().memories)
             {
                 laterBytes -= std::min(laterBytes, minimumBytes(type));
@@ -709,6 +729,7 @@ namespace
         std::vector<binary::CompositeKind> _pendingKinds;
         /// The subtyping depth of each type the store does not hold yet, from TypeId typeCount() on.
         std::vector<uint32_t> _pendingDepths;
+        InstanceDemand _demand {}; ///< What it claims of the store's limits, once prepare() checked it.
         uint32_t _address = 0;
     };
 

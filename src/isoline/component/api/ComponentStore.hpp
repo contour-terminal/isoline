@@ -690,6 +690,18 @@ class ComponentStore
     /// which then fails Interrupted and locks the store down.
     [[nodiscard]] std::shared_ptr<isoline::api::Interrupter> const& interrupter() const noexcept;
 
+    /// How much of @p limit the store's core store holds now, as isoline::api::Store::used() says it: the
+    /// core instances of all its component instances together, and for Limit::InstanceBytes what the
+    /// component instances themselves keep as well.
+    /// @param limit The limit.
+    /// @return What it holds of it, in the unit its LimitTable row names; 0 for a store that is gone.
+    [[nodiscard]] uint64_t used(isoline::api::Limit limit) const noexcept;
+
+    /// The component values the host holds for the store, counted against ComponentLimits::maxLiveValueBytes.
+    /// Once the store is gone, its live() is what is left: the arguments of host calls that still run.
+    /// @return The budget; empty for a store that is gone.
+    [[nodiscard]] std::weak_ptr<canonical::LiveBytesBudget const> liveValues() const noexcept;
+
     /// Instantiates @p component with the definitions of @p linker. Before anything runs it refuses a
     /// component of another engine, an import the linker does not satisfy, one it satisfies with a
     /// definition not of the import's type, and an instance of another store; then the runtime

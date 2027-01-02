@@ -213,6 +213,8 @@ constexpr auto InterpreterBounds = std::to_array<InterpreterBound>({
     { "interpreter::FirstChunkSlots", isoline::interpreter::FirstChunkSlots, "slots" },
     { "interpreter::MaximumGrownChunkSlots", isoline::interpreter::MaximumGrownChunkSlots, "slots" },
     { "interpreter::SlotBytesPerValue", isoline::interpreter::SlotBytesPerValue, "bytes per stack value" },
+    { "interpreter::FrameBlockRecords", isoline::interpreter::FrameBlockRecords, "records" },
+    { "interpreter::FrameRecordBytes", isoline::interpreter::FrameRecordBytes, "bytes per active frame" },
     { "api::LoadLimits::maxCompileBytes", isoline::api::LoadLimits {}.maxCompileBytes, "bytes by default" },
 });
 

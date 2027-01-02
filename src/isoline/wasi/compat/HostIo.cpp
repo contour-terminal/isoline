@@ -23,9 +23,6 @@ namespace
 {
     using io::streams::StreamError;
 
-    /// The most bytes a blocking write takes (blocking-write-and-flush, blocking-write-zeroes-and-flush).
-    constexpr auto MaxBlockingWrite = std::size_t { 4096 };
-
     /// The failure of a call that broke a precondition wasi:io traps on.
     [[nodiscard]] isoline::api::HostFailure contractBroken() noexcept
     {
@@ -124,8 +121,9 @@ namespace
         return output.pending() < output.capacity() ? output.capacity() - output.pending() : 0;
     }
 
-    /// Queues at most MaxBlockingWrite bytes on @p output (IoContractBroken past them), then waits until they
-    /// are written: a blocking write-and-flush.
+    /// Queues at most MaxBlockingWrite bytes on @p output (IoContractBroken past them) once it has room, then
+    /// waits until they are written: a blocking write-and-flush. So however many threads of a guest call it,
+    /// one of them at most takes the queue past its capacity.
     [[nodiscard]] core::async::Task<typed::HostResult<StreamResult<typed::Unit>>> queueAndFlush(
         typed::HostCall call,
         std::shared_ptr<OrderedOutput> output,
@@ -141,6 +139,9 @@ namespace
             co_return failedResult<typed::Unit>(call, shares, *failure);
         requireStoreOnLoopThread(*shares.loop);
         auto context = call.context();
+        // Only the writer makes room, and it waits for nothing of the guest's.
+        if (!output->hasRoom())
+            co_await output->room();
         auto written = co_await output->written(output->enqueue(std::move(bytes)));
         if (!written)
             co_return co_await failedAfterWait<typed::Unit>(context, shares, written.error());

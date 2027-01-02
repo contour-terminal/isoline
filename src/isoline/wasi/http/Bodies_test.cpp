@@ -24,6 +24,7 @@
 #include <isoline/component/api/HostStreams.hpp>
 #include <isoline/component/canonical/Values.hpp>
 #include <isoline/component/runtime/Completions.hpp>
+#include <isoline/wasi/HostBytes.hpp>
 #include <isoline/wasi/Pump.hpp>
 #include <isoline/wasi/http/Bodies.hpp>
 #include <isoline/wasi/http/HttpTestRig.hpp>
@@ -110,7 +111,7 @@ struct Received
                                                   ChunkEnd finish)
 {
     for (auto const& chunk: chunks)
-        if (!co_await channel->write(chunkOf(chunk)))
+        if (!co_await channel->write({ .bytes = chunkOf(chunk) }))
             co_return;
     if (finish == ChunkEnd::Reached)
         channel->finish();
@@ -238,6 +239,27 @@ class TrailerlessReader final: public core::http::IBodyReader
     {
         co_return std::unexpected { httpErrorOf(core::http::HttpErrorCode::ConnectionTerminated) };
     }
+};
+
+/// A body reader whose peer goes away after the first chunk, which is as large as is asked; counts its reads.
+class BrokenReader final: public core::http::IBodyReader
+{
+  public:
+    [[nodiscard]] core::async::Task<core::http::HttpResult<core::http::BodyChunk>> read(
+        std::size_t maxBytes) override
+    {
+        if (++reads > 1)
+            co_return std::unexpected { httpErrorOf(core::http::HttpErrorCode::ConnectionTerminated) };
+        co_return core::http::BodyChunk { .bytes = std::vector<std::byte>(maxBytes),
+                                          .end = core::http::BodyEnd::More };
+    }
+
+    [[nodiscard]] core::async::Task<core::http::HttpResult<core::http::Fields>> trailers() override
+    {
+        co_return core::http::Fields {};
+    }
+
+    std::size_t reads = 0; ///< The reads asked for.
 };
 
 } // namespace
@@ -436,8 +458,12 @@ TEST_CASE("Bodies.neverReadIsBounded")
     auto& loop = rig.fixture().loop();
     auto reader = std::make_shared<EndlessReader>();
     auto trailers = std::make_shared<IncomingTrailersState>();
-    auto made = isoline::wasi::pumpToGuest<ErrorCode>(
-        rig.store(), loop, std::make_shared<BodyReaderSource>(loop, reader, trailers), 1024);
+    auto made =
+        isoline::wasi::pumpToGuest<ErrorCode>(rig.store(),
+                                              loop,
+                                              std::make_shared<BodyReaderSource>(loop, reader, trailers),
+                                              1024,
+                                              { .bytes = {}, .refused = {} });
     REQUIRE(made.has_value());
     auto pumped = std::optional<isoline::wasi::GuestReadable<ErrorCode>> { std::move(*made) };
     loop.drain();
@@ -468,7 +494,7 @@ TEST_CASE("Bodies.endlessGuestBodyToSlowServer")
             // instead of hanging it.
             for ([[maybe_unused]] auto const attempt: std::views::iota(0, 64))
             {
-                if (!co_await channel->write(std::vector<std::byte>(Chunk)))
+                if (!co_await channel->write({ .bytes = std::vector<std::byte>(Chunk) }))
                     co_return;
                 ++*written;
             }
@@ -580,6 +606,42 @@ TEST_CASE("Bodies.incomingTrailersFailure")
     auto const outcome = trailers->peek();
     REQUIRE(outcome.has_value());
     CHECK_FALSE(outcome->has_value());
+}
+
+// A forwarded body fails as its peer's did, and without a read where the store had no room for it; what its
+// last chunk counted for is given back either way.
+TEST_CASE("Bodies.forwardedBodyFailures")
+{
+    auto clock = core::platform::ManualClock {};
+    auto loop = core::net::testing::TestLoop { clock };
+    auto const nextOf = [&loop](IncomingBodySource& source) {
+        auto result = std::optional<core::http::HttpResult<core::http::BodyChunk>> {};
+        loop.spawn(
+            [](IncomingBodySource* source,
+               std::optional<core::http::HttpResult<core::http::BodyChunk>>* out) -> core::async::Task<void> {
+                *out = co_await source->next();
+            }(&source, &result));
+        loop.drain();
+        REQUIRE(result.has_value());
+        return std::move(*result);
+    };
+    auto const budget = std::make_shared<isoline::wasi::HostByteBudget>(4 * BodyHeldBytes);
+    auto const reader = std::make_shared<BrokenReader>();
+    auto source = IncomingBodySource { reader, 1'024, isoline::wasi::reservePump(budget, BodyHeldBytes) };
+    auto const first = nextOf(source);
+    REQUIRE(first.has_value());
+    CHECK(first->bytes.size() == 1'024);
+    CHECK(budget->held() > BodyHeldBytes);
+    auto const second = nextOf(source);
+    REQUIRE_FALSE(second.has_value());
+    CHECK(second.error().code == core::http::HttpErrorCode::ConnectionTerminated);
+    CHECK(budget->held() == BodyHeldBytes);
+
+    auto refused = IncomingBodySource { reader, 1'024, nullptr };
+    auto const none = nextOf(refused);
+    REQUIRE_FALSE(none.has_value());
+    CHECK(none.error().code == core::http::HttpErrorCode::InternalError);
+    CHECK(reader->reads == 2);
 }
 
 TEST_CASE("Bodies.guestTrailersGone")

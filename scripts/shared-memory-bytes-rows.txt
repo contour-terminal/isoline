@@ -38,3 +38,5 @@ c/Func.cpp | 1 | isoline_caller_memory(): HostContext::callerMemory() returns nu
 symbols/WasmSymbols.cpp | 1 | the bytes of a number of 128 bits, not a memory's
 symbols/detail/DwarfValue.cpp | 1 | the bytes of a number of 128 bits, not a memory's
 symbols/detail/Place.cpp | 1 | the bytes of a number of 128 bits, not a memory's
+wasi/Pump.hpp | 1 | the bytes a pump's chunk is charged (HostBytesCharge), not a memory's bytes
+wasi/filesystem/HostDirectories.cpp | 1 | the bytes a directory listing's batch is charged, not a memory's bytes

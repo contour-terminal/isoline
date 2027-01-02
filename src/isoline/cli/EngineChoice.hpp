@@ -10,6 +10,7 @@
 #include <isoline/cli/ToolEnvironment.hpp>
 #include <isoline/cli/VerbArguments.hpp>
 #include <isoline/cli/Verbs.hpp>
+#include <isoline/runtime/Limits.hpp>
 #include <isoline/text/TextLimits.hpp>
 
 // The engine a verb that runs code runs it on, from its options: the one place a command line becomes an
@@ -34,12 +35,15 @@ namespace isoline::cli
 /// @param features What `--features` chose.
 /// @param limits The limits of text: the largest module (maxModuleBytes).
 /// @param environment The CPU and page-size probes and the fault handler it reads.
+/// @param store The limits of the engine's stores, which the deterministic mode's native stack covers.
 /// @return The choice; or CommandLine for guard pages on an engine other than the compiled one,
 ///         EngineRefused for a fault handler that cannot be installed.
-[[nodiscard]] std::expected<api::EngineChoice, Failure> engineConfigFrom(VerbArguments const& arguments,
-                                                                         FeatureChoice features,
-                                                                         text::TextLimits const& limits,
-                                                                         ToolEnvironment& environment);
+[[nodiscard]] std::expected<api::EngineChoice, Failure> engineConfigFrom(
+    VerbArguments const& arguments,
+    FeatureChoice features,
+    text::TextLimits const& limits,
+    ToolEnvironment& environment,
+    runtime::StoreLimits const& store = {});
 
 /// The configuration of the engine @p identity names, for running an object (`run app.isoline`): the
 /// engine that made the object, whatever options the command line leaves unsaid. An option that is given

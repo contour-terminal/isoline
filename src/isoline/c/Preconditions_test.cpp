@@ -763,6 +763,88 @@ auto hostCompletionMisused() -> isoline_error_code_t
                : 0;
 }
 
+/// A component that exports WASI's wait-for as it imports it.
+constexpr auto Waits = std::string_view { R"((component
+  (import "wasi:clocks/monotonic-clock@0.3.2" (instance $clock
+    (export "wait-for" (func async (param "how-long" u64)))))
+  (alias export $clock "wait-for" (func $wait-for))
+  (export "wait-for" (func $wait-for))
+))" };
+
+/// How a host call of endsOfArguments() ends.
+enum class CallEnd : uint8_t
+{
+    Settled,      ///< It returns.
+    Cancelled,    ///< Its caller cancels it.
+    StoreDeleted, ///< Its store is deleted while it runs.
+    HostDeleted,  ///< Its store's WASI host is, and then the store.
+};
+
+/// A WASI host call that ends in every order: its argument, unlike a C host function's, is charged to the
+/// store until the host settles the call or lets go of it. Gives 0: an ordering kept, nothing refused.
+auto endsOfArguments() -> isoline_error_code_t
+{
+    auto const bytes = isoline::component::runtime::testing::componentOfText(Waits);
+    for (auto const end:
+         { CallEnd::Settled, CallEnd::Cancelled, CallEnd::StoreDeleted, CallEnd::HostDeleted })
+    {
+        auto* const engine = wasm_engine_new();
+        auto* component = static_cast<isoline_component_t*>(nullptr);
+        REQUIRE(isoline_component_new(
+                    engine, nullptr, reinterpret_cast<uint8_t const*>(bytes.data()), bytes.size(), &component)
+                == nullptr);
+        auto* host = static_cast<isoline_wasi_host_t*>(nullptr);
+        REQUIRE(isoline_wasi_host_new(nullptr, &host) == nullptr);
+        auto* linker = static_cast<isoline_component_linker_t*>(nullptr);
+        REQUIRE(isoline_component_linker_new(nullptr, &linker) == nullptr);
+        REQUIRE(isoline_wasi_host_define(host, linker) == nullptr);
+        auto* store = static_cast<isoline_component_store_t*>(nullptr);
+        REQUIRE(isoline_component_store_new_wasi(engine, nullptr, host, nullptr, &store) == nullptr);
+        auto* instance = static_cast<isoline_component_instance_t*>(nullptr);
+        REQUIRE(isoline_component_instantiate(store, component, linker, &instance) == nullptr);
+        auto* wait = static_cast<isoline_component_func_t*>(nullptr);
+        REQUIRE(isoline_component_instance_func(instance, "wait-for", 8, &wait) == nullptr);
+        auto* builder = static_cast<isoline_component_value_builder_t*>(nullptr);
+        REQUIRE(isoline_component_func_arguments(wait, &builder) == nullptr);
+        // Nanoseconds. The call to settle waits too: a wait that is over at once never runs as a call.
+        constexpr auto Hour = uint64_t { 3'600'000'000'000 };
+        constexpr auto Short = uint64_t { 50'000'000 };
+        REQUIRE(isoline_component_value_builder_scalar(builder, end == CallEnd::Settled ? Short : Hour)
+                == nullptr);
+        auto* arguments = static_cast<isoline_component_values_t*>(nullptr);
+        REQUIRE(isoline_component_value_builder_finish(builder, &arguments) == nullptr);
+        auto* call = static_cast<isoline_call_t*>(nullptr);
+        auto* trap = static_cast<wasm_trap_t*>(nullptr);
+        REQUIRE(isoline_component_func_call_async(wait, arguments, &call, &trap) == nullptr);
+        REQUIRE(trap == nullptr);
+        CHECK(isoline_call_state(call) == ISOLINE_CALL_RUNNING);
+
+        if (end == CallEnd::Cancelled)
+            CHECK(isoline_call_cancel(call) == nullptr);
+        if (end == CallEnd::Settled || end == CallEnd::Cancelled)
+        {
+            constexpr auto Timeout = uint64_t { 10'000'000'000 };
+            auto outcome = isoline_run_outcome_t { ISOLINE_RUN_IDLE };
+            CHECK(isoline_wasi_host_run_until(host, store, call, Timeout, &outcome) == nullptr);
+            CHECK(outcome == ISOLINE_RUN_DONE);
+        }
+        if (end == CallEnd::HostDeleted)
+            isoline_wasi_host_delete(host);
+        isoline_component_store_delete(store);
+        if (end != CallEnd::HostDeleted)
+            isoline_wasi_host_delete(host);
+        isoline_call_delete(call);
+        isoline_component_values_delete(arguments);
+        isoline_component_value_builder_delete(builder);
+        isoline_component_func_delete(wait);
+        isoline_component_instance_delete(instance);
+        isoline_component_linker_delete(linker);
+        isoline_component_delete(component);
+        wasm_engine_delete(engine);
+    }
+    return 0;
+}
+
 using Scenario = isoline_error_code_t (*)();
 
 /// Each row's scenario, by site: what the C API answers the input that would violate the site's
@@ -813,6 +895,7 @@ auto scenarios() -> std::map<std::string_view, Scenario>
         { "isoline::component::runtime::HostSettlement::settle", &hostCompletionMisused },
         { "isoline::component::runtime::HostSettlement::settleCancelled", &hostCompletionMisused },
         { "isoline::component::runtime::HostSettlement::onCancel", &hostCompletionMisused },
+        { "isoline::component::canonical::LiveCharge::~LiveCharge", &endsOfArguments },
     };
     for (auto const& row: PreconditionRows)
     {

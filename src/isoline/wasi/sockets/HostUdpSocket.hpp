@@ -13,7 +13,6 @@
 #include <core/net/IpSocketAddress.hpp>
 
 #include <cstdint>
-#include <deque>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -40,7 +39,8 @@ class DatagramLane
         {
         }
 
-        core::async::AsyncQueue<uint8_t> turn; ///< Pushed once, when the operation's turn comes.
+        /// Closed when the operation's turn comes, and never pushed to: it allocates nothing for an item.
+        core::async::AsyncQueue<uint8_t> turn;
     };
 
     /// @param loop Where the operations wait.
@@ -68,7 +68,7 @@ class DatagramLane
     core::net::EventLoop* _loop;
     uint32_t _capacity;
     mutable std::mutex _mutex;
-    std::deque<std::shared_ptr<Waiter>> _waiters; ///< The front one is in flight (or about to be).
+    std::vector<std::shared_ptr<Waiter>> _waiters; ///< The front one is in flight (or about to be).
 };
 
 /// What a UDP socket shares with its operations in flight.

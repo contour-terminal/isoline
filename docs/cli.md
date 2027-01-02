@@ -193,15 +193,18 @@ wasi:http/service component"); an address that cannot be listened on is 125. A t
 | `--post-response-grace DURATION` | `1s` | how long a store runs on after its response's body ended, for the guest's tasks that outlive `handle` |
 | `--memory-budget BYTES` | `4GiB` | what the live stores may take together, each counted at its worst case (`B`, `KiB`, `MiB`, `GiB`) |
 
-Every request's store is held to serve's own limits: 16 fibers whose stacks take at most 64 MiB together, 64 MiB
-of memory over all its memories (whatever they declare) and 1,000,000 table elements. A store's worst case is
-those 64 MiB of memory plus its fibers' stacks and the 4 MiB its wasi:http fields, requests and responses may hold
-(`maxHttpHostBytes`); a request is admitted while fewer than `--max-concurrent-requests`
-hold a store and the worst cases fit `--memory-budget`, and holds its slot until its store is destroyed. The
-second line on standard error says what a store may take and how many fit. The request deadline and the grace are
-kept by a thread of the tool's own, because a guest spinning on the serve's one loop thread stops everything else
-that runs there: past either, the store is interrupted. A deadline counts only the time its store could run:
-while one store holds the loop's thread for 10 ms or more, the other stores' deadlines stand still.
+Every request's store is held to serve's own limits: 16 fibers, 64 MiB of memory over all its memories (whatever they
+declare), 1,000,000 table elements and 262,144 stack values (`maxStackValues`), which the calls in progress of all its
+threads share. A call costs its function's parameters, locals and most operands, and one or a few more; the one past
+the limit traps, and the request is answered 500. A guest that needs more than its store may have of the other parts
+of a request ([below](#the-memory-of-a-request)) ends the same way. That is room for the 10,000 nested calls a store
+allows (`maxCallDepth`) of functions of up to about 20 locals; compiled code in the default mode reaches the end of
+its 1 MiB native stack first. A request is admitted while fewer than `--max-concurrent-requests` hold a store and the
+worst cases fit `--memory-budget` ([below](#the-memory-of-a-request)), and holds its slot until its store is
+destroyed. The request deadline and the grace are kept by a thread of the tool's own, because a guest spinning on the
+serve's one loop thread stops everything else that runs there: past either, the store is interrupted. A deadline
+counts only the time its store could run: while one store holds the loop's thread for 10 ms or more, the other stores'
+deadlines stand still.
 
 SIGINT or SIGTERM (Ctrl-C, Ctrl-Break or a closed console on Windows) stops the serve: it stops accepting, closes
 idle keep-alive connections at once and gives what is in flight `--drain-timeout` to finish: the requests, those that
@@ -214,6 +217,69 @@ log and exits 0, saying so on standard error.
 
 The stop is heard on the serve's one loop thread. A guest that is spinning when it comes delays it until that guest's own
 request deadline or grace interrupts it, and the drain timeout counts from there.
+
+### The memory of a request
+
+What `--memory-budget` counts for each request is the most its store may take. The second line on standard error says
+how much that is and how many requests fit. It is the sum of:
+
+| Part | Bytes |
+| --- | --- |
+| Memories | 64 MiB |
+| Tables | 1,000,000 elements of 16 bytes: 15.3 MiB |
+| The stacks of 16 fibers, whole | the host's part, 1 MiB each (more in a debug build's deterministic mode); with `--engine compiled` also the guest's: 1 MiB each, or what the deterministic mode needs for the limits above |
+| Calls in progress, with `--engine interpreter` or `reference` | their most, on the heap ([interpreter.md](interpreter.md#calls-frames-and-the-slot-stack)) |
+| Live component values: the strings, lists, streams and futures the host holds for the guest, and the arguments of its calls to the host until each is done, also where it was cancelled | 16 MiB (`maxLiveValueBytes`) |
+| Handles, and what the host keeps for each | 16,384 handles (`maxHandles`) in at most 1,000 component instances (`maxComponentInstances`): 8 MiB |
+| wasi:http fields, requests and responses, those a client or a server sent among them | 4 MiB (`maxHttpHostBytes`) |
+| What the host holds of the guest's streams: the chunks it took from the guest or read for it, and what moves them | 1 MiB (`maxStreamHostBytes`): 128 streams at once in any case, or 64 HTTP bodies, seven of them with a whole chunk of 64 KiB, the others with smaller ones |
+| Output that WASI 0.2.9's interfaces queue on standard output and error | 64 KiB each (`maxOutputBacklog`): 0.3 MiB with what the queue takes |
+| The component's own instances: their functions, globals, types, exports and element segments, and what the component model keeps of them | what they take, at most 64 MiB (`maxInstanceBytes`) |
+| The room the store's lists of all these have to grow | 0.2 MiB, whatever the component |
+| The GC heap, for a component with a core module that has a struct or an array type | 64 MiB (`maxGcHeapBytes`), of which a guest can use half: a collection copies what lives |
+| Exceptions, for a component with a core module that has a tag | 65,536 exceptions with as many values together (`maxExceptionValues`): 10.7 MiB |
+
+The last two are known once the component is loaded, so a service that uses neither does not pay for them. What the
+instances take is measured before the serve listens, in a first store that is made and dropped: every request's store
+instantiates the same and so takes the same. It is an upper bound made of fixed figures for each item
+([embedding.md](embedding.md#limits)), far below 1 MiB for a small service. Mostly it follows the size of the
+component, but a component may instantiate one core module many times, and then it is many times that. A component whose
+instances would take more than 64 MiB is refused (exit 126), and one that takes a request past `--memory-budget` is
+refused as any budget below one request is (exit 125), both before the serve listens.
+
+A chunk may outlive its request, when a peer or the reader of the serve's standard output stands still, and so may the
+arguments of a call to the host that waits for a file. Such a rest holds no place among the requests then, and the serve
+does not wait for it when it stops, but it counts against the budget by its own size until it is gone.
+
+In a release build on x86-64 that is, with the default budget of 4 GiB:
+
+| Engine and mode | A plain service | One with GC | One with exceptions |
+| --- | --- | --- | --- |
+| `compiled` | 141 MiB, 29 at once | 205 MiB, 20 | 151 MiB, 27 |
+| `compiled`, `--mode deterministic` | 392 MiB, 10 | 456 MiB, 8 | 402 MiB, 10 |
+| `interpreter`, either mode | 210 MiB, 19 | 274 MiB, 14 | 220 MiB, 18 |
+| `reference` | 197 MiB, 20 | 261 MiB, 15 | 207 MiB, 19 |
+
+Not in the count is what a memory or a table takes while it grows: the old storage beside the new until it is copied,
+up to 64 MiB, for one request at a time, and address space reserved ahead of use, up to as much again. Nor are the
+shadow stacks of the fibers where the system enforces them (Intel CET), as much address space as their stacks. With
+`--allow-connect`, the connections of the client are not in it either: at most 256 for all requests together, each
+with a read buffer of 64 KiB, the head it sends, up to 64 KiB more, and the trailers of its body, as much again. With
+`--allow-bind`, a UDP socket that has received keeps a buffer of 64 KiB, and a request may have 1,024 sockets
+(`maxSockets`): up to 64 MiB. Left out too are the trailers of the response while they are sent, up to 64 KiB, the
+objects of the store itself and of its WASI context, and one for each function the component imports: small, and nothing
+a guest can add to. The component itself, its code and its data, is held once for the whole serve.
+
+Two more parts are not in the count, and have a bound of their own:
+
+- **What is behind a guest's handles**: the host's object for a field list, a descriptor or a socket, and the frame and
+  the timer of an asynchronous host call in progress. There is at most one for each of the request's 16,384 handles
+  (`maxHandles`); by estimate, not by measurement, that is some tens of MiB at most, without the buffers of UDP
+  sockets above. The handles' row counts the handles themselves, and the bytes of wasi:http's objects have their own
+  row.
+- **The server's side**: each connection has a read buffer of 64 KiB and the head of its request, up to 64 KiB, also
+  while the request waits in the queue. With the 1,024 connections of `--max-connections` that is 128 MiB at most, for
+  the whole serve; a lower `--max-connections` lowers it.
 
 ### Threads in a service
 

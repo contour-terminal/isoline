@@ -163,7 +163,8 @@ api::ExecutionEngine engineOf(VerbArguments const& arguments)
 std::expected<api::EngineChoice, Failure> engineConfigFrom(VerbArguments const& arguments,
                                                            FeatureChoice features,
                                                            text::TextLimits const& limits,
-                                                           ToolEnvironment& environment)
+                                                           ToolEnvironment& environment,
+                                                           runtime::StoreLimits const& store)
 {
     auto const request =
         api::EngineChoiceRequest { .features = featuresOf(features),
@@ -171,7 +172,8 @@ std::expected<api::EngineChoice, Failure> engineConfigFrom(VerbArguments const& 
                                    .mode = modeOf(arguments),
                                    .bounds = boundsOf(arguments),
                                    .cpuFeatures = cpuFeaturesOf(arguments),
-                                   .load = api::LoadLimits { .maxModuleBytes = limits.maxModuleBytes } };
+                                   .load = api::LoadLimits { .maxModuleBytes = limits.maxModuleBytes },
+                                   .store = store };
     return finishedChoice(
         api::chooseEngine(request, choiceEnvironmentOf(environment)), environment, arguments.input);
 }

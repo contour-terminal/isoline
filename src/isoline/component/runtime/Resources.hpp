@@ -249,6 +249,13 @@ class ResourceBindings
         _types.insert_or_assign(resource, type);
     }
 
+    /// @param resource A resource of the side's arena.
+    /// @return Whether bind() gave it a runtime type.
+    [[nodiscard]] bool isBound(types::ResourceTypeId resource) const noexcept
+    {
+        return _types.contains(resource);
+    }
+
     /// The runtime type @p resource stands for.
     /// @param resource A bound resource (checked: validation binds every resource a function names).
     /// @return Its runtime type.

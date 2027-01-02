@@ -222,6 +222,10 @@ void CompiledExecutor::prepareInstance(runtime::Store& store, uint32_t moduleIns
     ISOLINE_INVARIANT(compiled.boundsMode != compiler::BoundsMode::GuardPages
                       || std::optional { compiled.layout } == _config.guardPageLayout);
     auto prepared = std::make_unique<InstanceBinding>();
+    // At their sizes at once, which the store's count of an instance's bytes relies on (InstanceBytes.hpp).
+    prepared->memories.reserve(instance.memories.size());
+    prepared->tables.reserve(instance.tables.size());
+    prepared->globals.reserve(instance.globals.size());
     for (auto const address: instance.memories)
         prepared->memories.push_back(&store.memory(address).view());
     for (auto const address: instance.tables)

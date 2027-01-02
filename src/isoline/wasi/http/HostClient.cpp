@@ -12,6 +12,7 @@
 
 #include <isoline/wasi/HostFailures.hpp>
 #include <isoline/wasi/StoreThread.hpp>
+#include <isoline/wasi/WasiContext.hpp>
 #include <isoline/wasi/http/Bodies.hpp>
 
 namespace isoline::wasi::http
@@ -98,19 +99,21 @@ namespace
     };
 
     /// The source @p body is sent from (D6): a guest's fed through a channel (feedChannel()), an incoming one
-    /// read from its reader; none for a body already consumed.
+    /// read from its reader; none for a body already consumed. Where @p budget (WasiContext::streamBytes())
+    /// has no room for it, the source fails, and the send with it (`internal-error`).
     [[nodiscard]] std::expected<SentBody, api::ComponentCallError> sentBodyOf(
         WasiHost const& host,
         MessageEnvironment const& environment,
         MessageBody body,
-        std::optional<uint64_t> knownLength)
+        std::optional<uint64_t> knownLength,
+        std::shared_ptr<HostByteBudget> const& budget)
     {
         auto const maxChunk = std::max<std::size_t>(host.limits().maxReadChunk, 1);
         if (auto* const guest = std::get_if<GuestBody>(&body))
         {
             auto channel = std::make_shared<GuestBodyChannel>(host.services().loop);
-            if (auto fed =
-                    feedChannel(host.services().loop, *guest, channel, environment.fieldsType, maxChunk);
+            if (auto fed = feedChannel(
+                    host.services().loop, *guest, channel, environment.fieldsType, maxChunk, budget);
                 !fed)
                 return std::unexpected { std::move(fed.error()) }; // uncovered(store-refused-end)
             return SentBody { .source = std::make_unique<GuestBodySource>(
@@ -118,7 +121,8 @@ namespace
                               .result = guest->result.take() };
         }
         if (auto* const incoming = std::get_if<IncomingBody>(&body))
-            return SentBody { .source = std::make_unique<IncomingBodySource>(incoming->reader, maxChunk),
+            return SentBody { .source = std::make_unique<IncomingBodySource>(
+                                  incoming->reader, maxChunk, reservePump(budget, BodyHeldBytes)),
                               .result = incoming->result };
         return SentBody {};
     }
@@ -183,7 +187,11 @@ core::async::Task<typed::HostResult<SendAnswer>> HostClient::send(typed::HostCal
             .firstByte = deadlineOf(options->firstByte, _timeouts.firstByte),
             .betweenBytes = deadlineOf(options->betweenBytes, _timeouts.betweenBytes),
         };
-    auto body = sentBodyOf(*_host, _environment, message.takeBody(), declaredLength(*message.headers()));
+    auto body = sentBodyOf(*_host,
+                           _environment,
+                           message.takeBody(),
+                           declaredLength(*message.headers()),
+                           call.state<WasiContext>().streamBytes());
     if (!body)
         // uncovered-begin(store-refused-end)
         co_return std::unexpected { hostFailure(WasiHostFailure::HostEndRefused) };
@@ -211,14 +219,24 @@ core::async::Task<typed::HostResult<SendAnswer>> HostClient::send(typed::HostCal
     if (body->result)
         body->result->resolve(BodyResult { typed::Unit {} });
     auto resumed = typed::HostCall { context };
+    // The guest may keep any number of responses, long after their connections went back to the pool.
+    auto const& budget = resumed.state<WasiContext>().httpBytes();
+    auto charge = HostBytesCharge { budget };
+    auto headers = charge.resize(sizeof(HostResponse)) == BudgetAnswer::Taken
+                       ? chargedFieldsData(fieldsDataOf(sent->head.fields), budget)
+                       : nullptr;
+    if (headers == nullptr)
+        co_return SendAnswer { std::unexpect,
+                               errorOf(core::http::HttpErrorCode::InternalError,
+                                       "the store's fields, requests and responses hold too many bytes") };
     auto own = resumed.adopt<types::IResponse>(
         _host->resourceTypes().httpTypesResponse,
         std::make_unique<HostResponse>(
             sent->head.status,
-            std::make_shared<FieldsData>(fieldsDataOf(sent->head.fields)),
+            std::move(headers),
             IncomingBody { .reader = std::shared_ptr<core::http::IBodyReader> { std::move(sent->body) } },
             _environment,
-            HostBytesCharge {})); // A peer's: bounded by core::http's limits.
+            std::move(charge)));
     if (!own)
         co_return std::unexpected { own.error() }; // uncovered(store-refused-own)
     co_return SendAnswer { std::move(*own) };

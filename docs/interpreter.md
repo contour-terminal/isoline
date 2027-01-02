@@ -245,6 +245,8 @@ up to `MaximumGrownChunkSlots` (*Calls, frames and the slot stack*). The values,
 - `interpreter::FirstChunkSlots`: 256 slots
 - `interpreter::MaximumGrownChunkSlots`: 65536 slots
 - `interpreter::SlotBytesPerValue`: 16 bytes per stack value
+- `interpreter::FrameBlockRecords`: 128 records
+- `interpreter::FrameRecordBytes`: 64 bytes per active frame
 - `api::LoadLimits::maxCompileBytes`: 268435456 bytes by default
 <!-- interpreter-bounds:end -->
 
@@ -343,7 +345,7 @@ and the debugger (`src/isoline/debug/`) no slots and no lowered code.
 **Calls never recurse on the host stack.** A call operation hands its call to the executor out of line
 (`callFunction()`), which pushes a frame record of the invocation and returns the callee's registers; the
 same dispatch loop then runs the callee, and a return pops the record and resumes the caller. The records are
-a stack in blocks of 1'024, so a push never copies the records below it (a growing vector would copy 64 MiB at
+a stack in blocks of `FrameBlockRecords` (128), so a push never copies the records below it (a growing vector would copy 64 MiB at
 once, a million frames deep, with no poll). The first block outlives its invocation: the interpreter keeps it, with
 the capacity of the slot-chunk list, for the next one, so a host-to-guest call allocates no records
 (`MemoryBounds.hostToGuestCallsReuseTheFrameRecords`); an invocation nested in another, a host function's
@@ -403,25 +405,76 @@ with no caller instance.
 frame, where the whole frame fits in the caller's chunk; otherwise it starts the next chunk, and its arguments,
 and nothing else, are copied there. A tail callee left alone in its chunk (no other frame of the invocation is
 in it) takes that chunk instead, replacing it where it is too small, so a chain of ever larger tail-called frames
-holds one chunk, not one per frame (`Calls.tailChainKeepsOneChunk`). An invocation's first chunk holds at least
-`FirstChunkSlots` (256) slots, and every later one at least twice the one before it, up to
-`MaximumGrownChunkSlots` (65'536), and at least its first frame's slots. A chunk is kept for the frames entered
-later and freed when the invocation ends, but for a first chunk of `FirstChunkSlots`, which the interpreter keeps
-for its next invocation, as it keeps the first block of frame records: a host's every call into the guest would
-otherwise allocate and free one; a chunk too small for the frame that needs it is replaced, every chunk
-after it freed first.
+holds one chunk, not one per frame (`Calls.tailChainKeepsOneChunk`); but where its frame fits at its caller's
+arguments, in the chunk below, it goes back there, as if called from there. An invocation's first chunk holds at
+least `FirstChunkSlots` (256) slots, and every later one at least twice the one before it, up to
+`MaximumGrownChunkSlots` (65'536), and at least its first frame's slots. A chunk no active frame is in is kept for
+the frames entered later, unless it holds more than twice what the frame that starts it needs, or less: then it is
+replaced, every chunk after it freed first. All are freed when the invocation ends, but for a first chunk of
+`FirstChunkSlots`, which the interpreter keeps for its next invocation, as it keeps the first block of frame
+records: a host's every call into the guest would otherwise allocate and free one.
 
-The bound, per invocation in progress, with A the slots of its frames active at once (each frame's whole
-`frameSlots`, though a caller's frame and its callee's overlap at the arguments):
+**What an invocation holds** counts against no budget once its frame returned, since the frame's charge was given
+back, and other guest code of the store may spend it: a guest a host function invokes, or another fiber's. So an
+invocation frees what no active frame is in before it goes away from its code, at a host call, at
+`memory.atomic.wait`, and at a debug stop or a trap told to a debugger, whose client may call the guest there: the
+chunks past its newest frame's but for a next one of at most `SpareChunkSlots` (512), the blocks of records past its
+newest, and the host-call buffers beyond the call's own values (`Calls.aHostCallHoldsNoReturnedFrames`,
+`Calls.aWaitHoldsNoReturnedFrames`, `Debugger.aPausedInvocationHoldsNoReturnedFrames`,
+`MemoryBounds.aWideHostCallsValuesAreGivenBack`). A host function that the invocation's own function tail-calls
+finds no frame: a large first chunk is replaced by one of the size its results need
+(`Calls.aHostTailCallHoldsNoFrame`); and a trap that left no frame frees it
+(`Debugger.aTrapWithoutAFrameHoldsNoSlots`). With A the slots of the invocation's frames active at once
+(each frame's whole `frameSlots`, though a caller's frame and its callee's overlap at the arguments):
 
-    chunk slots ≤ 2 × A + min(2 × A, MaximumGrownChunkSlots) + FirstChunkSlots
+    chunk slots ≤ 2 × A + max(min(4 × A, 2 × MaximumGrownChunkSlots), 2 × A)
+                  + 2 × FirstChunkSlots + SpareChunkSlots
 
-Each chunk but the last was left because the next frame did not fit after the frames in it, so it holds fewer
-slots than its own frames and the next chunk's first frame together: all of them hold fewer than 2 × A. The last
-holds its first frame, or at most twice the chunk before it, at most `MaximumGrownChunkSlots`; or, as an
-invocation's first, `FirstChunkSlots`. While a tail callee's chunk is replaced, the smaller chunk it replaces is
-held too, until the arguments are copied. So each nested invocation of one small frame costs `FirstChunkSlots`
-(2 KiB), not a grown chunk (`Calls.nestedInvocationsHoldSmallChunks`, 100 levels).
+Each chunk but the last is one the next chunk's first frame did not fit in, so it holds fewer slots than its own
+frames and that frame together: all of them hold fewer than 2 × A. That is why a tail callee goes back to its
+caller's chunk: staying where the frame it replaces was, a small callee of a big function would hold a chunk per
+level for next to no charge (`Calls.tailCalleesHoldNoBigFrames`). The last chunk holds at most twice what its first
+frame needs: twice the frame, or twice a chunk grown to twice the one before. While a tail callee's chunk is
+replaced, the chunk it replaces is held too, until the arguments are copied. An invocation of one small frame
+costs `FirstChunkSlots` (2 KiB), not a grown chunk (`Calls.nestedInvocationsHoldSmallChunks`, 100 levels), and one
+block of records.
+
+While an invocation runs its own code it may keep more than its active frames' memory, but no more than the bound
+allowed when it entered the last of its chunks: every other invocation of the store stood still since, and the
+frames active then were charged together. So the bound holds for the whole store, whichever of its invocations
+runs. `interpreter::heapBytesBound()` states it in bytes, from the store's limits and the number of invocations
+that may be in progress at once, n, with C = `maxStackValues` and *results* the most results of a function invoked
+from outside the guest:
+
+    slots = 12 × C + min(16 × C, 2 × MaximumGrownChunkSlots × n) + 6 × results × n
+            + (2 × FirstChunkSlots + SpareChunkSlots) × (n + 1) + MaximumGrownChunkSlots
+    bytes = 8 × slots + FrameRecordBytes × (min(maxCallDepth, C) + FrameBlockRecords × (n + 1))
+            + the lists of chunks and blocks, and the host-call buffers' spare room
+
+saturated at the largest `uint64_t`, as the limits are an embedder's (`Interpreter.heapBytesBoundSaturates`).
+
+`isoline serve` counts a request's calls by it ([cli.md](cli.md#the-memory-of-a-request)), with its own
+`maxStackValues` and *results* 1, the most a component's core function has.
+
+So a value of the budget costs 96 bytes of slots at most, and an active frame 64 bytes of record; each invocation
+costs a grown chunk, 1 MiB, at most. The 12 slots per value are these. A callee's arguments begin, in its caller's
+frame, above only what the caller is charged for, two slots per value: so all that lies in the chunks below the
+frames that did not fit there is 2 × C. A frame that did not fit has two slots per value it is charged, or per
+result its caller is charged; each frame of the store is counted so once as itself and once as such a caller, so
+those are 4 × C. An invocation's last chunk holds at most twice its first frame, 4 × C in all; or it was grown, to
+at most four times the chunk before it. And a tail callee's chunk is held beside the one it replaces, 2 × C, or a
+grown chunk. Only the results of the invocation's own function are charged to nobody.
+
+`MemoryBounds.invocationsHoldNoMoreThanPublished` holds the whole heap to it for the shapes that take the most: many
+small frames, few big ones, tail calls, results no frame pushes, nested invocations.
+
+Trimming costs a guest that alternates, in one frame, between a callee whose frame starts a chunk and a host call:
+a chunk of more than `SpareChunkSlots` is allocated anew each time. One that calls the host from the frames it keeps allocates nothing.
+
+The reference interpreter's stacks are vectors, which keep the capacity of the most they held. At the same places
+(a host call, a wait) each gives back what it keeps beyond twice its elements (`runtime::dropSpareCapacity()`),
+and `reference::heapBytesBound()` is its bound: three times what the budget charges, since a vector doubles and
+holds its old storage while it moves to the new.
 
 The stack budget is charged in values, the same in every engine (`StoreLimits::maxStackValues`); a value takes one
 slot as a number and two as a vector or a reference (`SlotBytesPerValue`, 16 bytes). A frame's slots are its

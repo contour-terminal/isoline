@@ -477,6 +477,39 @@ TEST_CASE("PausedGuest.readsACallersFrame")
     CHECK(outcome == 21);
 }
 
+TEST_CASE("PausedGuest.framesAreWholeOnceReturnedOnesAreFreed")
+{
+    // $big's frame takes memory of its own, and $small's, which replaces it by a tail call, goes back beside
+    // its caller's; a host call then frees what no active frame is in. Each active frame reads as it was.
+    auto debugged = DebuggedGuest { eachDispatch() };
+    defineHost(debugged,
+               "free",
+               binary::FuncType { .params = {}, .results = {} },
+               [](auto&, auto, auto) -> std::expected<void, runtime::Abrupt> { return {}; });
+    auto locals = std::string {};
+    for ([[maybe_unused]] auto const index: std::views::iota(0, 5'000))
+        locals += " i64";
+    auto const outcome = lookAt(debugged,
+                                std::format(R"((module (import "host" "free" (func $free))
+            (func $small (param i32 i64) (result i32) (local i32)
+                (local.set 2 (i32.const 3)) (i64.const 4) (call $free) nop drop (local.get 0))
+            (func $big (param i32 i64) (result i32) (local{})
+                (return_call $small (i32.add (local.get 0) (i32.const 1)) (local.get 1)))
+            (func (export "main") (param i32) (result i32)
+                (i32.const 20) (call $big (i32.const 1) (i64.const 2)) i32.add)))",
+                                            locals),
+                                6,
+                                1,
+                                [](PausedGuest& guest) {
+                                    REQUIRE(guest.frames().size() == 2);
+                                    CHECK(guest.locals(0) == Values { i32(2), i64(2), i32(3) });
+                                    CHECK(guest.operands(0) == Values { i64(4) });
+                                    CHECK(guest.locals(1) == Values { i32(6) });
+                                    CHECK(guest.operands(1) == Values { i32(20) });
+                                });
+    CHECK(outcome == 22);
+}
+
 TEST_CASE("PausedGuest.readsAFrameWithoutLocals")
 {
     auto debugged = DebuggedGuest { eachDispatch() };

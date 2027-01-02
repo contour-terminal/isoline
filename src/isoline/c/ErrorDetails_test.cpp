@@ -186,6 +186,7 @@ TEST_CASE("ErrorDetails.LimitIsPinned", "[c-api]")
                     { 14, runtime::Limit::Functions },
                     { 15, runtime::Limit::GcHeapBytes },
                     { 16, runtime::Limit::HostRoots },
+                    { 17, runtime::Limit::InstanceBytes },
                 }));
 }
 

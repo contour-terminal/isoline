@@ -37,6 +37,7 @@
 #include <isoline/runtime/CountingArena.hpp>
 #include <isoline/runtime/DebugCode.hpp>
 #include <isoline/runtime/NestedInvocationBytes.hpp>
+#include <isoline/runtime/SaturatedArithmetic.hpp>
 #include <isoline/validate/ValidationError.hpp>
 
 namespace isoline::api::engines
@@ -80,7 +81,7 @@ namespace
     {
         constexpr auto Bytes = uint64_t { runtime::nestedInvocationBytes(Engine) };
         static_assert(Bytes > 0, "every interpreter has a nesting row");
-        return execution::detail::multiplyAdd(limits.maxNestedInvocations, Bytes, 0);
+        return runtime::multiplyAdd(limits.maxNestedInvocations, Bytes, 0);
     }
 
     /// How a load reports profiler output that cannot be written, whatever the reason.
@@ -353,7 +354,7 @@ namespace
           .threadStack = [](EngineConfig const& config, runtime::StoreLimits const& /*limits*/) -> uint64_t {
               if (config.mode != runtime::ExecutionMode::Deterministic)
                   return 0;
-              return execution::detail::multiplyAdd(1, config.nativeStackBytes, execution::StubReserve);
+              return runtime::multiplyAdd(1, config.nativeStackBytes, execution::StubReserve);
           } },
     });
 

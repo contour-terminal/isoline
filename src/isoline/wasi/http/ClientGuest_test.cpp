@@ -7,6 +7,7 @@
 
 #include <chrono>
 #include <cstdint>
+#include <expected>
 #include <functional>
 #include <memory>
 #include <optional>
@@ -21,6 +22,7 @@
 #include <isoline/component/api/testing/ApiFixtures.hpp>
 #include <isoline/component/canonical/Values.hpp>
 #include <isoline/component/runtime/testing/StoreFixtures.hpp>
+#include <isoline/wasi/Pump.hpp>
 #include <isoline/wasi/WasiContext.hpp>
 #include <isoline/wasi/http/testing/ClientWorld.hpp>
 #include <isoline/wasi/http/testing/HttpClientGuest.hpp>
@@ -49,7 +51,9 @@ namespace api = isoline::component::api;
 class HttpGuest
 {
   public:
-    explicit HttpGuest(ClientWorld& world): _world { &world }
+    /// @param world Its loop and its WasiHost (outlives it).
+    /// @param limits The store's WASI limits.
+    explicit HttpGuest(ClientWorld& world, isoline::wasi::WasiLimits limits = {}): _world { &world }
     {
         namespace fixtures = isoline::component::runtime::testing;
         _component.emplace(_harness.load(
@@ -59,7 +63,7 @@ class HttpGuest
                                 .features.with(isoline::component::ComponentFeature::MoreAsyncBuiltins) }));
         REQUIRE(world.http().define(_linker).has_value());
         auto context = world.fixture.run(isoline::wasi::WasiContext::create(
-            world.fixture.services(), isoline::wasi::Grants {}, {}, nullptr));
+            world.fixture.services(), isoline::wasi::Grants {}, limits, nullptr));
         REQUIRE(context.has_value());
         _store = std::make_unique<api::ComponentStore>(
             _harness.engine, _harness.allocator, api::ComponentConfig {}, std::move(*context));
@@ -79,7 +83,8 @@ class HttpGuest
     }
 
     /// Calls @p name with the arguments @p build writes, which drive() then moves on.
-    void start(
+    /// @return Nothing; or how the call failed before it first waited.
+    [[nodiscard]] std::expected<void, api::ComponentCallError> start(
         std::string_view name,
         std::function<void(isoline::component::canonical::ValueBuilder&)> const& build =
             [](isoline::component::canonical::ValueBuilder&) {})
@@ -93,8 +98,28 @@ class HttpGuest
         REQUIRE(built.has_value());
         auto pending = _store->callAsync(*function, *built);
         if (!pending)
-            FAIL(pending.error().message());
+            return std::unexpected { std::move(pending.error()) };
         _pending.emplace(std::move(*pending));
+        return {};
+    }
+
+    /// Calls @p name with the arguments @p build writes, and drives it to its end, or to the deadline.
+    /// @return How the call stands then; Failed also where it failed before it first waited.
+    [[nodiscard]] DrivenCall run(
+        std::string_view name,
+        std::function<void(isoline::component::canonical::ValueBuilder&)> const& build =
+            [](isoline::component::canonical::ValueBuilder&) {})
+    {
+        if (!start(name, build))
+            return DrivenCall { .end = CallEnd::Failed };
+        auto const deadline = std::chrono::steady_clock::now() + ClientDeadline;
+        auto driven = drive();
+        while (driven.end == CallEnd::Blocked && std::chrono::steady_clock::now() < deadline)
+        {
+            std::ignore = _world->loop.runOnce(std::chrono::milliseconds { 5 });
+            driven = drive();
+        }
+        return driven;
     }
 
     /// Calls @p name with the arguments @p build writes, and drives it until it returns: its u32.
@@ -103,14 +128,7 @@ class HttpGuest
         std::function<void(isoline::component::canonical::ValueBuilder&)> const& build =
             [](isoline::component::canonical::ValueBuilder&) {})
     {
-        start(name, build);
-        auto const deadline = std::chrono::steady_clock::now() + ClientDeadline;
-        auto driven = drive();
-        while (driven.end == CallEnd::Blocked && std::chrono::steady_clock::now() < deadline)
-        {
-            std::ignore = _world->loop.runOnce(std::chrono::milliseconds { 5 });
-            driven = drive();
-        }
+        auto const driven = run(name, build);
         REQUIRE(driven.end == CallEnd::Returned);
         REQUIRE(driven.value.has_value());
         return *driven.value;
@@ -203,6 +221,52 @@ TEST_CASE("ClientGuest.postAndConsumeBody")
     CHECK(guest.call("trailers") == 0);
 }
 
+TEST_CASE("ClientGuest.trailersPastTheStoresHttpBytesFailTheRead")
+{
+    // The response's head fits WasiLimits::maxHttpHostBytes; its trailers do where they are short.
+    auto const trailersOf = [](std::size_t bytes) {
+        auto world = ClientWorld {};
+        auto server =
+            TestServer { world.loop,
+                         Reply { .body = "hello", .trailers = { { "x-sum", std::string(bytes, 'v') } } } };
+        auto guest = HttpGuest { world, isoline::wasi::WasiLimits { .maxHttpHostBytes = 4096 } };
+        REQUIRE(guest.post("127.0.0.1:" + std::to_string(server.port()), 10) == 200);
+        CHECK(guest.call("body") == 5);
+        return guest.run("trailers");
+    };
+    auto const fitting = trailersOf(16);
+    CHECK(fitting.end == CallEnd::Returned);
+    CHECK(fitting.value == 0);
+    CHECK(trailersOf(8192).end == CallEnd::Failed);
+}
+
+// With room for one stream and no chunk but its own small one, a request's body and a response's pass whole,
+// one after the other; with room for none, the send fails.
+TEST_CASE("ClientGuest.bodiesAreHeldToTheStreamBudget")
+{
+    auto const answer = patternOf(20'000);
+    {
+        auto world = ClientWorld {};
+        auto server = TestServer { world.loop, Reply { .status = 201, .body = answer } };
+        auto guest = HttpGuest {
+            world, isoline::wasi::WasiLimits { .maxStreamHostBytes = isoline::wasi::http::BodyHeldBytes }
+        };
+        CHECK(guest.post("127.0.0.1:" + std::to_string(server.port()), 10'000) == 201);
+        REQUIRE(server.seen.size() == 1);
+        CHECK(server.seen.front().body == patternOf(10'000));
+        CHECK(guest.call("body") == answer.size());
+        CHECK(guest.call("sum") == sumOf(answer));
+        CHECK(guest.call("trailers") == 0);
+    }
+    auto world = ClientWorld {};
+    auto server = TestServer { world.loop, Reply {} };
+    auto guest = HttpGuest {
+        world, isoline::wasi::WasiLimits { .maxStreamHostBytes = isoline::wasi::http::BodyHeldBytes - 1 }
+    };
+    CHECK(guest.post("127.0.0.1:" + std::to_string(server.port()), 10)
+          == (HttpErrorBit | caseIndexOf<ErrorCode>("internal-error")));
+}
+
 TEST_CASE("ClientGuest.deniedDestinationResolvesBodyResult")
 {
     auto world = ClientWorld { policyOf({ "127.0.0.1:1" }) };
@@ -230,7 +294,7 @@ TEST_CASE("ClientGuest.aReadOfAStalledBodyEndsWithTheStore")
     {
         auto guest = HttpGuest { world };
         REQUIRE(guest.post(server.authority(), 10) == 200);
-        guest.start("body");
+        REQUIRE(guest.start("body").has_value());
         // It takes what the server sent, and waits for more.
         std::ignore = turnUntil(std::chrono::milliseconds { 100 },
                                 [&guest] { return guest.drive().end != CallEnd::Blocked; });

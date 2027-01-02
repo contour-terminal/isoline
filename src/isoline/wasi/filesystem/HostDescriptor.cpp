@@ -40,6 +40,13 @@ namespace
         return std::expected<typed::Unit, ErrorCode> { typed::Unit {} };
     }
 
+    /// What the pump of a file's stream counts against.
+    [[nodiscard]] PumpBudget<ErrorCode> budgetOf(typed::HostCall& call)
+    {
+        return PumpBudget<ErrorCode> { .bytes = call.state<WasiContext>().streamBytes(),
+                                       .refused = fsErrorOf(core::fs::FsErrorCode::InsufficientMemory) };
+    }
+
     /// The largest offset a file can have: POSIX's `off_t` and Windows' `LARGE_INTEGER` are signed 64-bit.
     constexpr auto MaxFileOffset = static_cast<uint64_t>(std::numeric_limits<int64_t>::max());
 
@@ -144,10 +151,10 @@ core::async::Task<std::expected<ByteChunk, ErrorCode>> FileSource::read(std::siz
     co_return ByteChunk { .bytes = std::move(chunk->bytes), .end = end };
 }
 
-core::async::Task<std::expected<std::size_t, ErrorCode>> FileSink::write(std::vector<std::byte> bytes)
+core::async::Task<std::expected<std::size_t, ErrorCode>> FileSink::write(HeldBytes chunk)
 {
-    auto written = _mode == FileWrite::Append ? co_await _descriptor->append(std::move(bytes))
-                                              : co_await _descriptor->write(std::move(bytes), _offset);
+    auto written = _mode == FileWrite::Append ? co_await _descriptor->append(std::move(chunk.bytes))
+                                              : co_await _descriptor->write(std::move(chunk.bytes), _offset);
     if (!written)
         co_return std::unexpected { fsErrorOf(written.error()) };
     _offset += *written;
@@ -229,7 +236,8 @@ typed::HostResult<std::tuple<component::api::HostStream<uint8_t>, FsFuture>> Hos
         auto streams = pumpToGuest<ErrorCode>(call.context().store(),
                                               *_environment.loop,
                                               std::make_shared<FileSource>(_descriptor, offset),
-                                              _environment.limits.maxReadChunk);
+                                              _environment.limits.maxReadChunk,
+                                              budgetOf(call));
         if (!streams)
             return std::unexpected { endRefused() };
         return std::move(*streams);
@@ -251,7 +259,8 @@ typed::HostResult<FsFuture> HostDescriptor::writeViaStream(typed::HostCall& call
                                      *_environment.loop,
                                      data,
                                      std::make_shared<FileSink>(_descriptor, FileWrite::AtOffset, offset),
-                                     _environment.limits.maxReadChunk);
+                                     _environment.limits.maxReadChunk,
+                                     budgetOf(call));
         if (!future)
             return std::unexpected { endRefused() };
         return std::move(*future);
@@ -271,7 +280,8 @@ typed::HostResult<FsFuture> HostDescriptor::appendViaStream(
                                                *_environment.loop,
                                                data,
                                                std::make_shared<FileSink>(_descriptor, FileWrite::Append, 0),
-                                               _environment.limits.maxReadChunk);
+                                               _environment.limits.maxReadChunk,
+                                               budgetOf(call));
         if (!future)
             return std::unexpected { endRefused() };
         return std::move(*future);

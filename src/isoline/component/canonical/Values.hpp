@@ -233,6 +233,61 @@ class OverwriteAllocator: public std::allocator<T>
     }
 };
 
+/// Bytes charged to a LiveBytesBudget that whoever holds this gives back, on any thread: what is left of the
+/// Values of a host call's arguments once the host has made its own objects of them (Values::takeCharge()).
+class LiveCharge
+{
+  public:
+    /// A charge of nothing.
+    LiveCharge() noexcept = default;
+
+    /// Takes over @p bytes, charged to @p budget already.
+    /// @param budget The budget; null only for no bytes.
+    /// @param bytes The bytes.
+    LiveCharge(std::shared_ptr<LiveBytesBudget> budget, uint64_t bytes) noexcept:
+        _budget { std::move(budget) }, _bytes { bytes }
+    {
+    }
+
+    LiveCharge(LiveCharge const&) = delete;
+    LiveCharge& operator=(LiveCharge const&) = delete;
+    /// Takes over @p other's bytes; @p other is left with none.
+    LiveCharge(LiveCharge&& other) noexcept:
+        _budget { std::move(other._budget) }, _bytes { other._bytes.exchange(0, std::memory_order_relaxed) }
+    {
+    }
+    /// Gives the bytes held back, then takes over @p other's.
+    LiveCharge& operator=(LiveCharge&& other) noexcept
+    {
+        if (this != &other)
+        {
+            release();
+            _budget = std::move(other._budget);
+            _bytes.store(other._bytes.exchange(0, std::memory_order_relaxed), std::memory_order_relaxed);
+        }
+        return *this;
+    }
+    /// Gives the bytes back. Only here: they were charged when this took them over, and no one else gives
+    /// them back, so a charge that ends never gives back more than its budget holds. The C API's table of
+    /// preconditions (isoline/c/detail/PreconditionRows.hpp) names this destructor for that reason.
+    ~LiveCharge()
+    {
+        if (auto const bytes = _bytes.exchange(0, std::memory_order_relaxed); bytes != 0)
+            _budget->release(bytes);
+    }
+
+    /// Gives the bytes back, once however many threads ask at the same time.
+    void release() noexcept
+    {
+        if (auto const bytes = _bytes.exchange(0, std::memory_order_relaxed); bytes != 0)
+            auto const ended = LiveCharge { _budget, bytes };
+    }
+
+  private:
+    std::shared_ptr<LiveBytesBudget> _budget {};
+    std::atomic<uint64_t> _bytes { 0 };
+};
+
 /// A vector whose capacity is charged to a LiveBytesBudget before it is allocated, and released when
 /// it is freed: what Values hold their storage in, so their charge is exact on every path, a failed
 /// build and an unwinding exception included.
@@ -407,6 +462,19 @@ class ChargedVector
             return std::move(copy);
         });
     }
+
+    /// Frees the storage, its charge not given back but returned.
+    /// @return The bytes charged, which the caller gives back.
+    [[nodiscard]] uint64_t freeKeepingCharge() noexcept
+    {
+        auto const bytes = chargedBytes();
+        std::exchange(_items, {});
+        _capacity = 0;
+        return bytes;
+    }
+
+    /// The budget the storage is charged to.
+    [[nodiscard]] std::shared_ptr<LiveBytesBudget> const& budget() const noexcept { return _budget; }
 
     /// The bytes charged for the storage.
     /// @return The charged capacity times the element size.
@@ -1036,6 +1104,16 @@ class Values
     [[nodiscard]] uint64_t hostBytes() const noexcept
     {
         return _nodes.chargedBytes() + _pool.chargedBytes() + _ranges.chargedBytes() + _roots.chargedBytes();
+    }
+
+    /// Frees the values, and hands over what they were charged: for a host that made its own objects of them,
+    /// which take about as much, and keeps those.
+    /// @return hostBytes(), still charged.
+    [[nodiscard]] LiveCharge takeCharge() && noexcept
+    {
+        auto const bytes = _nodes.freeKeepingCharge() + _pool.freeKeepingCharge()
+                           + _ranges.freeKeepingCharge() + _roots.freeKeepingCharge();
+        return LiveCharge { _nodes.budget(), bytes };
     }
 
     /// The number of nodes: one per value that is not an element of a list of scalars.

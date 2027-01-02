@@ -5,6 +5,7 @@
 #include <core/Overloaded.hpp>
 #include <core/Utils.hpp>
 
+#include <algorithm>
 #include <array>
 #include <cstddef>
 #include <cstdint>
@@ -250,6 +251,13 @@ std::span<SubType const> Module::types() const& noexcept
 std::span<binary::RecursionGroup const> Module::recursionGroups() const& noexcept
 {
     return _contents->validated->module().recursionGroups;
+}
+
+std::size_t Module::tagCount() const noexcept
+{
+    auto const& module = _contents->validated->module();
+    auto const imported = std::ranges::count(module.imports, binary::ExternKind::Tag, &binary::Import::kind);
+    return static_cast<std::size_t>(imported) + module.tags.size();
 }
 
 FeatureSet Module::features() const noexcept

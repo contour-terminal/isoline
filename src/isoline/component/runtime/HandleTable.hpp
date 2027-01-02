@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 #pragma once
 
+#include <algorithm>
 #include <array>
 #include <cstddef>
 #include <cstdint>
@@ -184,6 +185,19 @@ class HandleBudget
     uint32_t _limit;
     uint32_t _used = 0;
 };
+
+/// The most host bytes @p tables handle tables take that share a budget of @p handles slots: per table its
+/// first chunk, and per slot charged two in the chunks, which double, and the free list's entry, thrice while
+/// that grows. What the handles name is not in it.
+/// @param handles The budget's limit.
+/// @param tables The tables that hold a handle: at most the store's component instances.
+/// @return The bytes.
+[[nodiscard]] constexpr uint64_t handleTableBytesBound(uint32_t handles, uint32_t tables) noexcept
+{
+    auto const used = std::min(handles, tables);
+    return (uint64_t { used } * HandleTableFirstChunkLength * sizeof(HandleEntry))
+           + (uint64_t { handles } * ((2 * sizeof(HandleEntry)) + (3 * sizeof(uint32_t))));
+}
 
 /// One component instance's handle table (definitions.py's Table): slot 0 is never a handle; a new
 /// handle takes the slot freed last (a LIFO free list), else a new slot at the end. Indices are what the

@@ -10,6 +10,7 @@
 #include <vector>
 
 #include <isoline/component/binary/Component.hpp>
+#include <isoline/component/runtime/RecordBytes.hpp>
 #include <isoline/component/types/TypeArena.hpp>
 #include <isoline/component/validate/ValidatedComponent.hpp>
 
@@ -356,6 +357,9 @@ struct ComponentPlan
     CanBlock canBlock = CanBlock::No;
     /// Whether an instance of it reads its thread (threadUseOf()); a nested component's plan decides its own.
     ThreadUse threadUse = ThreadUse::None;
+    /// What an instance of it keeps whatever it is given (fixedRecordsOf()); a nested component's plan counts
+    /// its own.
+    ComponentRecords fixedRecords {};
 };
 
 /// Every plan of a validated component, by pool index: the root's is 0.
@@ -380,6 +384,13 @@ struct ComponentPlans
 /// @param plan The plan.
 /// @return Reads when one of its steps is such a built-in.
 [[nodiscard]] ThreadUse threadUseOf(ComponentPlan const& plan) noexcept;
+
+/// What an instance of @p plan keeps whatever it is given, in one pass over its steps: all but its core
+/// module instances, whose exports are the module's, and its bound resources. A nested component's steps are
+/// its own plan's, not this one's.
+/// @param plan The plan, its slots and exports in place.
+/// @return The records, which an instance's frame is charged for.
+[[nodiscard]] ComponentRecords fixedRecordsOf(ComponentPlan const& plan) noexcept;
 
 /// The plans of a validated component: one per entry of its pool, each definition a step or none, so
 /// O(definitions) in time and memory whatever the component instantiates.

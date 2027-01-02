@@ -36,6 +36,7 @@
 #include <isoline/runtime/Forwarders.hpp>
 #include <isoline/runtime/Limits.hpp>
 #include <isoline/runtime/LinearMemory.hpp>
+#include <isoline/runtime/ListBlocks.hpp>
 #include <isoline/runtime/MemoryLayout.hpp>
 #include <isoline/runtime/SharedLinearMemory.hpp>
 #include <isoline/runtime/StoredValues.hpp>
@@ -428,6 +429,8 @@ std::expected<TypeId, LimitExceeded> Store::internRecursionGroup(std::span<binar
     auto const units = typeUnits(group, subtypeDepths(group));
     if (units > _limits.maxTypes - used(Limit::Types))
         return std::unexpected { LimitExceeded { .limit = Limit::Types } };
+    if (recordBytes(StoreRecords { .types = count, .typeUnits = units }) > instanceBytesLeft())
+        return std::unexpected { LimitExceeded { .limit = Limit::InstanceBytes } };
     // TypeIds stay below the mark, so a reference in group form is a TypeId or a position, never both.
     Require(count < binary::IntraGroupReferenceMark - next);
     // Whatever may throw runs before the store changes, or is undone: _types and _displays stay one
@@ -620,7 +623,19 @@ std::expected<FuncAddr, AllocationError> Store::addHostFunction(binary::FuncType
     if (auto room = reserveFunctions(1); !room)
         return std::unexpected { room.error() };
     auto const ofItsOwn = binary::SubType { .composite = std::move(type) };
-    auto const typeId = internRecursionGroup(std::span(&ofItsOwn, 1));
+    auto const group = std::span(&ofItsOwn, 1);
+    // Both at once, so that a function refused for its own record leaves no type behind.
+    auto needed = StoreRecords { .functions = 1 };
+    auto const known = findRecursionGroup(group);
+    if (!known)
+    {
+        needed.types = 1;
+        needed.typeUnits = typeUnits(ofItsOwn, 0);
+    }
+    if (recordBytes(needed) > instanceBytesLeft())
+        return std::unexpected { LimitExceeded { .limit = Limit::InstanceBytes } };
+    // Most have a type the store holds already, which is not looked up again.
+    auto const typeId = known ? std::expected<TypeId, LimitExceeded> { *known } : internRecursionGroup(group);
     if (!typeId)
         return std::unexpected { typeId.error() };
     return addFunction(FunctionInstance {
@@ -930,6 +945,31 @@ void Store::markEscaped(Value const& value) noexcept
     if (auto const* reference = std::get_if<Ref>(&value);
         reference && reference->kind == RefKind::Exn && isLiveException(reference->address))
         _exceptions[reference->address].slot = ExceptionSlot::Escaped;
+}
+
+uint64_t Store::exceptionBytesBound(StoreLimits const& limits) noexcept
+{
+    // Per exception: its entry; the entry's address in the deque's map, in the address vector and in the free
+    // list, each old and new, twice as large, while it grows; its mark, likewise; its place in a collection's
+    // worklist; and the allocator's headers of the entry and the payload.
+    constexpr auto AllocatorHeaderBytes = std::size_t { 16 };
+    constexpr auto BytesPerException =
+        uint64_t { sizeof(ExceptionEntry) + (3 * ((2 * sizeof(ExceptionEntry*)) + sizeof(ExnAddr) + 1))
+                   + sizeof(ExnAddr) + (2 * AllocatorHeaderBytes) };
+    return (limits.maxExceptions * BytesPerException) + (limits.maxExceptionValues * sizeof(Value));
+}
+
+uint64_t Store::listSlackBytesBound() noexcept
+{
+    // Every StableVector of the store.
+    return listSlackBytes<FunctionInstance,
+                          TableInstance,
+                          MemoryInstance,
+                          GlobalInstance,
+                          TagInstance,
+                          ExceptionEntry,
+                          ModuleInstance,
+                          TypeDisplay>();
 }
 
 std::size_t Store::liveExceptions() const noexcept
@@ -1523,14 +1563,39 @@ void Store::initializeArray(garbagecollection::HeapOffset offset,
     }
 }
 
-uint32_t Store::addModuleInstance(ModuleInstance instance)
+uint32_t Store::addModuleInstance(ModuleInstance instance, uint64_t ownBytes)
 {
     requireUnobserved();
     Require(_moduleInstances.size() < _limits.maxInstances);
     // A function's frame cost comes from its validated module's frame shapes, so only an instance of
     // no code may lack one.
     Require(instance.validated != nullptr || instance.module == nullptr || instance.module->code.empty());
+    _ownInstanceBytes += ownBytes;
     return append(_moduleInstances, std::move(instance));
+}
+
+StoreRecords Store::records() const noexcept
+{
+    return StoreRecords { .functions = _functions.size(),
+                          .tables = _tables.size(),
+                          .memories = _memories.size(),
+                          .globals = _globals.size(),
+                          .tags = _tags.size(),
+                          .types = _types.size(),
+                          .typeUnits = _typeUnits };
+}
+
+uint64_t Store::instanceBytesLeft() const noexcept
+{
+    return _limits.maxInstanceBytes - std::min(_limits.maxInstanceBytes, used(Limit::InstanceBytes));
+}
+
+std::expected<void, LimitExceeded> Store::chargeInstanceBytes(uint64_t bytes) noexcept
+{
+    if (bytes > instanceBytesLeft())
+        return std::unexpected { LimitExceeded { .limit = Limit::InstanceBytes } };
+    _ownInstanceBytes += bytes;
+    return {};
 }
 
 std::expected<void, LimitExceeded> Store::checkInstanceDemand(InstanceDemand const& demand) const
@@ -1550,11 +1615,22 @@ std::expected<void, LimitExceeded> Store::checkInstanceDemand(InstanceDemand con
         { .limit = Limit::Types, .demand = demand.typeUnits },
         { .limit = Limit::Tags, .demand = demand.tags },
         { .limit = Limit::Functions, .demand = demand.functions },
+        { .limit = Limit::InstanceBytes,
+          .demand = demand.ownBytes
+                    + recordBytes(StoreRecords { .functions = demand.functions,
+                                                 .tables = demand.tables,
+                                                 .memories = demand.memories,
+                                                 .globals = demand.globals,
+                                                 .tags = demand.tags,
+                                                 .types = demand.types,
+                                                 .typeUnits = demand.typeUnits }) },
     });
     for (auto const& claim: claims)
     {
-        // Every running total is charged within its limit, so the difference does not wrap.
-        if (claim.demand > limitValue(_limits, claim.limit) - used(claim.limit))
+        // Every running total but the instances' bytes, which an embedder's own entities add to unrefused, is
+        // charged within its limit.
+        auto const limit = limitValue(_limits, claim.limit);
+        if (claim.demand > limit - std::min(limit, used(claim.limit)))
             return std::unexpected { LimitExceeded { .limit = claim.limit } };
     }
     return {};
@@ -1611,6 +1687,10 @@ uint64_t Store::used(Limit limit) const noexcept
         // The host's roots are counted by the root table (D9), never by a claim.
         { .limit = Limit::HostRoots,
           .held = [](Store const& store) noexcept -> uint64_t { return store._hostRoots.used(); } },
+        { .limit = Limit::InstanceBytes,
+          .held = [](Store const& store) noexcept -> uint64_t {
+              return store._ownInstanceBytes + recordBytes(store.records());
+          } },
     });
     static_assert(meta::firstMisplacedRow<LastLimit>(Usages, &Usage::limit) == meta::NoMisplacedRow,
                   "Usages must hold one row per Limit, at the index of its enumerator");

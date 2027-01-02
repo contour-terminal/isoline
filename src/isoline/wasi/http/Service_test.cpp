@@ -17,6 +17,7 @@
 #include <string_view>
 #include <variant>
 
+#include <isoline/wasi/Pump.hpp>
 #include <isoline/wasi/http/HostService.hpp>
 #include <isoline/wasi/http/testing/ClientWorld.hpp>
 #include <isoline/wasi/http/testing/HttpServiceGuest.hpp>
@@ -32,6 +33,7 @@ using isoline::wasi::http::testing::policyOf;
 using isoline::wasi::http::testing::Reply;
 using isoline::wasi::http::testing::ServiceWorld;
 using isoline::wasi::http::testing::StalledServer;
+using isoline::wasi::http::testing::StoreFactory;
 using isoline::wasi::http::testing::suiteGuest;
 using isoline::wasi::http::testing::TestServer;
 using isoline::wasi::testing::componentBytes;
@@ -238,6 +240,37 @@ TEST_CASE("Service.schemeAndAuthoritySet")
 namespace
 {
 
+/// A lease that takes its store's whole stream budget at the end of the first turn of the guest that finds it
+/// free after the upstream got the request.
+class FillingLease final: public IRequestLease
+{
+  public:
+    /// @param stores Made the store (outlives it).
+    /// @param upstream Gets the request (outlives it).
+    FillingLease(StoreFactory const& stores, TestServer const& upstream) noexcept:
+        _stores { &stores }, _upstream { &upstream }
+    {
+    }
+
+    void responseEnded(std::chrono::milliseconds /*grace*/) noexcept override {}
+    void turnStarted() noexcept override {}
+
+    void turnEnded() noexcept override
+    {
+        if (_taken || _upstream->seen.empty())
+            return;
+        _taken = isoline::wasi::reservePump(_stores->streamBytes, isoline::wasi::http::BodyHeldBytes);
+    }
+
+    /// Whether it took the budget.
+    [[nodiscard]] bool hasFilled() const noexcept { return _taken != nullptr; }
+
+  private:
+    StoreFactory const* _stores;
+    TestServer const* _upstream;
+    isoline::wasi::PumpReserve _taken {};
+};
+
 /// A lease that counts what the handler tells it.
 class CountingLease final: public IRequestLease
 {
@@ -300,6 +333,50 @@ TEST_CASE("Service.refusedStoreStatus")
     auto world = ServiceWorld { componentBytes(HttpServiceGuest) };
     world.stores().refusal = StoreRefusal { .status = 503, .reason = "full" };
     CHECK(world.ask(Asked { .target = "/ok" }).status == 503);
+}
+
+// A request whose head does not fit WasiLimits::maxHttpHostBytes never reaches the guest; the next one, in a
+// store of its own, does.
+TEST_CASE("Service.aHeadPastTheStoresHttpBytesIsAnswered500")
+{
+    auto world = ServiceWorld { componentBytes(HttpServiceGuest) };
+    world.stores().limits.maxHttpHostBytes = 4096;
+    auto const wide =
+        world.ask(Asked { .target = "/ok", .fields = { { "x-wide", std::string(8192, 'v') } } });
+    CHECK(wide.status == 500);
+    CHECK_FALSE(reachedHandle(world.log.lines(), "export"));
+    CHECK(world.ask(Asked { .target = "/ok" }).status == 200);
+}
+
+// A response whose body the store's streams have no room for is answered 500, its head not sent.
+TEST_CASE("Service.aBodyPastTheStoresStreamBytesIsAnswered500")
+{
+    auto world = ServiceWorld { componentBytes(HttpServiceGuest) };
+    world.stores().limits.maxStreamHostBytes = isoline::wasi::http::BodyHeldBytes - 1;
+    CHECK(world.ask(Asked { .target = "/ok" }).status == 500);
+    world.stores().limits.maxStreamHostBytes = isoline::wasi::http::BodyHeldBytes;
+    auto const served = world.ask(Asked { .target = "/ok" });
+    CHECK(served.status == 200);
+    CHECK(served.body == "ok\n");
+}
+
+// So is a response whose body a middleware forwards, where other streams took the room meanwhile: its
+// request needed as much and gave it back.
+TEST_CASE("Middleware.aBodyPastTheStoresStreamBytesIsAnswered500")
+{
+    auto world = ServiceWorld { componentBytes(HttpMiddlewareGuest) };
+    auto const upstream = TestServer { world.loop, Reply { .status = 201, .body = "upstream" } };
+    auto const authority = "127.0.0.1:" + std::to_string(upstream.port());
+    world.stores().limits.maxStreamHostBytes = isoline::wasi::http::BodyHeldBytes;
+    auto const lease = std::make_shared<FillingLease>(world.stores(), upstream);
+    world.stores().lease = lease;
+    CHECK(world.handle(Asked {}, authority).status == 500);
+    CHECK(upstream.seen.size() == 1); // the request went out: it is the response there was no room for
+    CHECK(lease->hasFilled());
+    world.stores().lease.reset();
+    auto const served = world.handle(Asked {}, authority);
+    CHECK(served.status == 201);
+    CHECK(served.body == "upstream");
 }
 
 // The lease hears the response's end, with the grace, and outlives the store, which goes once the guest's

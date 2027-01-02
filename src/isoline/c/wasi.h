@@ -121,6 +121,7 @@ enum isoline_wasi_limit_enum
     ISOLINE_WASI_LIMIT_HTTP_HOST_BYTES = 14, /**< Host bytes a store's wasi:http objects hold. */
     /** Threads of the host's blocking pool: 2 by default, 2 at least. */
     ISOLINE_WASI_LIMIT_BLOCKING_THREADS = 15,
+    ISOLINE_WASI_LIMIT_STREAM_HOST_BYTES = 16, /**< Host bytes a store's streams hold. */
 };
 
 /** How a WASI host is made: its caps, standard streams and blocking executor, set key by key. */

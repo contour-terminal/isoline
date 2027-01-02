@@ -64,6 +64,10 @@ struct ComponentRuntimeAccess
     /// @return The key.
     [[nodiscard]] static ForwarderKey forwarderKey() noexcept { return {}; }
 
+    /// A key to Store::chargeInstanceBytes(), for what a component instance keeps (runtime::ComponentStore).
+    /// @return The key.
+    [[nodiscard]] static InstanceBytesKey instanceBytesKey() noexcept { return {}; }
+
     /// A key to Store::resumeFiber(), for a store's scheduler (runtime::ComponentStore).
     /// @return The key.
     [[nodiscard]] static ExecutionContextKey executionContextKey() noexcept { return {}; }

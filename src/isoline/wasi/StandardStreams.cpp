@@ -38,6 +38,9 @@ namespace
         InputFill* _fill;
         ProgressSignal* _progress;
     };
+
+    /// The most bytes of a chunk that small writes are appended to.
+    constexpr auto SharedChunk = MaxBlockingWrite;
 } // namespace
 
 core::async::Task<void> ProgressSignal::next()
@@ -55,13 +58,18 @@ void ProgressSignal::wake()
 {
     for (auto const& waiter: std::exchange(_waiters, {}))
         if (auto const queue = waiter.lock())
-            std::ignore = queue->push(uint8_t { 0 });
+            queue->close();
 }
 
 OrderedOutput::OrderedOutput(core::net::EventLoop& loop,
                              core::net::IOutputStream& output,
-                             std::size_t capacity) noexcept:
-    _loop { &loop }, _output { &output }, _capacity { capacity }, _progress { loop }
+                             std::size_t capacity,
+                             std::shared_ptr<HostByteBudget> queued) noexcept:
+    _loop { &loop },
+    _output { &output },
+    _capacity { capacity },
+    _queued { std::move(queued) },
+    _progress { loop }
 {
 }
 
@@ -69,7 +77,8 @@ uint64_t OrderedOutput::enqueue(std::vector<std::byte> bytes)
 {
     if (bytes.empty())
         return _queuedMark;
-    _queuedMark += bytes.size();
+    auto const size = bytes.size();
+    _queuedMark += size;
     // A failed output writes nothing more: the bytes count as written, and every wait for them sees the
     // failure.
     if (_failure)
@@ -77,8 +86,12 @@ uint64_t OrderedOutput::enqueue(std::vector<std::byte> bytes)
         _writtenMark = _queuedMark;
         return _queuedMark;
     }
-    _pending += bytes.size();
-    _chunks.push_back(std::move(bytes));
+    if (!_chunks.empty() && size < SharedChunk && _chunks.back().size() <= SharedChunk - size)
+        _chunks.back().insert(_chunks.back().end(), bytes.begin(), bytes.end());
+    else
+        _chunks.push_back(std::move(bytes));
+    _pending += size;
+    std::ignore = _queued.resize(_pending);
     if (_writer == OutputWriter::Idle)
     {
         _writer = OutputWriter::Writing;
@@ -116,6 +129,7 @@ core::async::Task<void> OrderedOutput::write(std::shared_ptr<OrderedOutput> self
         if (!written && !self->_failure)
             self->_failure = written.error();
         self->_pending -= size;
+        std::ignore = self->_queued.resize(self->_pending);
         self->_writtenMark += size;
         self->_progress.wake();
     }

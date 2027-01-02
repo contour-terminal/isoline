@@ -73,8 +73,8 @@ struct FieldsData
 {
     std::vector<FieldEntry> entries; ///< In order.
     std::size_t bytes = 0;           ///< Their lines' bytes together (`name: value` and CRLF each).
-    /// What they hold against the store's WasiLimits::maxHttpHostBytes: a guest's fields' only (one made from
-    /// what a peer sent is bounded by core::http's limits and charges nothing).
+    /// What they hold against the store's WasiLimits::maxHttpHostBytes, whether the guest made them or a peer
+    /// sent them: the guest decides how long it keeps either, and how often it clones them.
     HostBytesCharge charge {};
 };
 
@@ -84,7 +84,7 @@ struct FieldsData
     return sizeof(FieldsData) + bytes + (entries * sizeof(FieldEntry));
 }
 
-/// @p data as a guest's fields, charged against @p budget.
+/// @p data as fields a guest holds, charged against @p budget.
 /// @return Them, shared; or null when the budget refuses them.
 [[nodiscard]] std::shared_ptr<FieldsData> chargedFieldsData(FieldsData data,
                                                             std::shared_ptr<HostByteBudget> budget);

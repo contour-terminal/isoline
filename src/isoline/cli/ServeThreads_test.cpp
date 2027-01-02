@@ -171,10 +171,11 @@ TEST_CASE("ServeThreads.aThreadsWorkIsAnswered")
 // grace, which begins no earlier than the request.
 TEST_CASE("ServeThreads.aThreadLeftAfterTheResponseEndsWithTheGrace")
 {
-    // One store at a time, by the count of requests, and by the memory its worst case takes (100 MiB).
+    // One store at a time, by the count of requests, and by the memory its worst case takes: 115 MiB
+    // with compiled code, 168 to 184 MiB with the interpreter.
     constexpr auto OneStore =
         std::to_array<Option>({ { .option = VerbOption::MaxConcurrentRequests, .value = "1" },
-                                { .option = VerbOption::MemoryBudget, .value = "150MiB" } });
+                                { .option = VerbOption::MemoryBudget, .value = "240MiB" } });
     for (auto const engine: engines())
         for (auto const& limit: OneStore)
         {

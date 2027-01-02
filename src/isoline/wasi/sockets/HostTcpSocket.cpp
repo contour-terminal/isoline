@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 #include <isoline/wasi/sockets/HostTcpSocket.hpp>
 
-#include <core/async/AsyncQueue.hpp>
 #include <core/net/AcceptPolicy.hpp>
 #include <core/net/SocketAddress.hpp>
 
@@ -9,7 +8,6 @@
 #include <array>
 #include <chrono>
 #include <cstddef>
-#include <deque>
 #include <expected>
 #include <limits>
 #include <mutex>
@@ -23,6 +21,7 @@
 
 #include <isoline/wasi/HostFailures.hpp>
 #include <isoline/wasi/Pump.hpp>
+#include <isoline/wasi/SlotQueue.hpp>
 #include <isoline/wasi/WasiContext.hpp>
 #include <isoline/wasi/sockets/Addresses.hpp>
 #include <isoline/wasi/sockets/ErrorMapping.hpp>
@@ -77,6 +76,13 @@ namespace
     }
     // uncovered-end(store-refused-end)
 
+    /// What the pumps of a connection's streams count against.
+    [[nodiscard]] PumpBudget<types::ErrorCode> budgetOf(typed::HostCall& call)
+    {
+        return PumpBudget<types::ErrorCode> { .bytes = call.state<WasiContext>().streamBytes(),
+                                              .refused = codeOf(SocketError::OutOfMemory) };
+    }
+
     /// Reads the connection into the guest's receive stream: a chunk per demand (Pump.hpp), the end at the
     /// peer's FIN.
     class TcpSource final: public IByteSource<types::ErrorCode>
@@ -121,10 +127,10 @@ namespace
         }
 
         [[nodiscard]] core::async::Task<std::expected<std::size_t, types::ErrorCode>> write(
-            std::vector<std::byte> bytes) override
+            HeldBytes chunk) override
         {
             auto const socket = _socket;
-            auto const written = co_await socket->write(bytes);
+            auto const written = co_await socket->write(chunk.bytes);
             if (!written)
                 co_return std::unexpected { socketErrorCodeOf(written.error()) };
             co_return *written;
@@ -226,18 +232,15 @@ namespace
     /// loop's).
     struct AcceptState
     {
-        explicit AcceptState(core::net::EventLoop& eventLoop):
-            loop { &eventLoop }, demand { eventLoop, core::async::AsyncQueueOptions { .capacity = 1 } }
-        {
-        }
+        explicit AcceptState(core::net::EventLoop& eventLoop): loop { &eventLoop }, demand { eventLoop } {}
 
-        core::net::EventLoop* loop;                            ///< Where the coroutine runs.
-        std::mutex mutex;                                      ///< Guards everything below but the queue.
-        std::deque<std::shared_ptr<core::net::ISocket>> ready; ///< Accepted, not yet taken by the guest.
-        detail::PumpPhase phase = detail::PumpPhase::Running;  ///< Ended: the listener is gone.
-        std::optional<api::Waker> streamWaker;                 ///< The guest's read waiting for a connection.
-        detail::SourceRead read = detail::SourceRead::Idle;    ///< Whether an accept is wanted or runs.
-        core::async::AsyncQueue<uint8_t> demand; ///< An accept is wanted; closed when abandoned.
+        core::net::EventLoop* loop;                ///< Where the coroutine runs.
+        std::mutex mutex;                          ///< Guards everything below but the queue.
+        std::shared_ptr<core::net::ISocket> ready; ///< Accepted, not yet taken by the guest; or null.
+        detail::PumpPhase phase = detail::PumpPhase::Running; ///< Ended: the listener is gone.
+        std::optional<api::Waker> streamWaker;                ///< The guest's read waiting for a connection.
+        detail::SourceRead read = detail::SourceRead::Idle;   ///< Whether an accept is wanted or runs.
+        SlotQueue<uint8_t> demand;                            ///< An accept is wanted; closed when abandoned.
     };
 
     /// Asks the accept coroutine for one more connection, unless it was asked already. Under the lock.
@@ -246,7 +249,7 @@ namespace
         if (state.read != detail::SourceRead::Idle)
             return; // uncovered(accept-read-cancelled)
         state.read = detail::SourceRead::Wanted;
-        std::ignore = state.demand.push(uint8_t { 1 });
+        state.demand.push(uint8_t { 1 });
     }
 
     /// The accept coroutine: one accept per demand, until the listener closes (its last share went) or the
@@ -266,7 +269,7 @@ namespace
                     state->read = detail::SourceRead::Idle;
                     if (state->phase != detail::PumpPhase::Running)
                         break; // uncovered(accept-after-drop)
-                    state->ready.push_back(std::shared_ptr<core::net::ISocket> { std::move(*accepted) });
+                    state->ready = std::move(*accepted);
                     if (auto const& waker = state->streamWaker)
                         waker->wake();
                     break;
@@ -319,7 +322,7 @@ namespace
             auto const lock = std::scoped_lock { _state->mutex };
             _state->phase = detail::PumpPhase::Abandoned;
             _state->streamWaker.reset();
-            _state->ready.clear();
+            _state->ready.reset();
             _state->demand.close();
         }
 
@@ -339,7 +342,7 @@ namespace
                     return api::Progress::Cancelled;
                 }
                 // uncovered-end(accept-read-cancelled)
-                if (!_owned.empty() || !_state->ready.empty())
+                if (!_owned.empty() || _state->ready != nullptr)
                 {
                     if (destination.remaining() == 0)
                         return api::Progress::Completed; // uncovered(accept-read-of-none)
@@ -371,13 +374,12 @@ namespace
         }
 
       private:
-        /// Makes the oldest accepted connection the guest's, unless its context holds every socket it may
+        /// Makes the accepted connection the guest's, unless its context holds every socket it may
         /// (then the connection closes, skipped). Under the lock.
         /// @return Nothing; or the store's refusal of the object.
         [[nodiscard]] typed::HostResult<void> adopt(api::HostComponentContext& context)
         {
-            auto connection = std::move(_state->ready.front());
-            _state->ready.pop_front();
+            auto connection = std::exchange(_state->ready, nullptr);
             auto call = typed::HostCall { context };
             auto place =
                 enterQuota(_environment.sockets, &call.state<WasiContext>(), _environment.limits.maxSockets);
@@ -545,7 +547,8 @@ typed::HostResult<api::HostFuture<UnitAnswer>> HostTcpSocket::send(
                                                       *_environment.loop,
                                                       data,
                                                       std::make_shared<TcpSink>(sharedConnection(_core)),
-                                                      _environment.limits.maxReadChunk);
+                                                      _environment.limits.maxReadChunk,
+                                                      budgetOf(call));
         if (!future)
             return std::unexpected { endRefused() }; // uncovered(store-refused-end)
         return std::move(*future);
@@ -578,7 +581,8 @@ typed::HostResult<std::tuple<api::HostStream<uint8_t>, api::HostFuture<UnitAnswe
         auto streams = pumpToGuest<types::ErrorCode>(store,
                                                      *_environment.loop,
                                                      std::make_shared<TcpSource>(sharedConnection(_core)),
-                                                     _environment.limits.maxReadChunk);
+                                                     _environment.limits.maxReadChunk,
+                                                     budgetOf(call));
         if (!streams)
             return std::unexpected { endRefused() }; // uncovered(store-refused-end)
         return std::move(*streams);

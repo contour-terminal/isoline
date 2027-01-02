@@ -76,8 +76,7 @@ class OutputStreamSink final: public IByteSink<ErrorCode>
     {
     }
 
-    [[nodiscard]] core::async::Task<std::expected<std::size_t, ErrorCode>> write(
-        std::vector<std::byte> bytes) override;
+    [[nodiscard]] core::async::Task<std::expected<std::size_t, ErrorCode>> write(HeldBytes chunk) override;
     [[nodiscard]] core::async::Task<std::expected<void, ErrorCode>> finish() override;
 
   private:

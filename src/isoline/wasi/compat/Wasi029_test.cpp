@@ -109,7 +109,7 @@ TEST_CASE("OrderedOutput.writersShareOneOrder")
     auto written = std::optional<std::size_t> {};
     fixture.loop().spawn(
         [](cli::OutputStreamSink* into, std::optional<std::size_t>* count) -> core::async::Task<void> {
-            if (auto result = co_await into->write(bytesOf("bc")))
+            if (auto result = co_await into->write(HeldBytes { .bytes = bytesOf("bc") }))
                 *count = *result;
         }(&sink, &written));
     std::ignore = fixture.loop().drain();
@@ -337,6 +337,28 @@ TEST_CASE("StandardInputReader.secondFillWaitsForTheFirst")
     CHECK(first);
     CHECK(second);
     CHECK(reader->take(16).size() == 1);
+}
+
+TEST_CASE("OrderedOutput.smallWritesShareAChunk")
+{
+    auto fixture = WasiFixture {};
+    auto const queued = std::make_shared<HostByteBudget>(std::size_t { 1 } << 20U);
+    auto const output =
+        std::make_shared<OrderedOutput>(fixture.loop(), fixture.standardOutput(), 1 << 20, queued);
+    auto expected = std::string {};
+    // Single bytes around one chunk too large to be appended to.
+    for (auto const index: std::views::iota(0, 10'000))
+    {
+        auto const text =
+            index == 5'000 ? std::string(5'000, 'x') : std::string(1, static_cast<char>('a' + (index % 26)));
+        std::ignore = output->enqueue(bytesOf(text));
+        expected += text;
+    }
+    CHECK(output->pending() == expected.size());
+    CHECK(queued->held() == expected.size());
+    std::ignore = fixture.loop().drain();
+    CHECK(fixture.standardOutput().text() == expected);
+    CHECK(queued->held() == 0);
 }
 
 TEST_CASE("OrderedOutput.roomWaitsForTheWriter")

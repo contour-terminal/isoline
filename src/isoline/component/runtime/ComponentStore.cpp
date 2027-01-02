@@ -26,6 +26,7 @@
 #include <isoline/component/canonical/Trap.hpp>
 #include <isoline/component/runtime/AsyncBuiltins.hpp>
 #include <isoline/component/runtime/Calls.hpp>
+#include <isoline/component/runtime/RecordBytes.hpp>
 #include <isoline/fiber/FiberBackend.hpp>
 #include <isoline/fiber/FiberBackendChoice.hpp>
 #include <isoline/fiber/FiberStackAllocator.hpp>
@@ -35,6 +36,7 @@
 #include <isoline/platform/VirtualMemory.hpp>
 #include <isoline/runtime/ExecutionContext.hpp>
 #include <isoline/runtime/Interrupt.hpp>
+#include <isoline/runtime/ListBlocks.hpp>
 #include <isoline/runtime/Waiting.hpp>
 
 namespace isoline::component::runtime
@@ -58,6 +60,27 @@ namespace
                                                              Detail detail = {})
     {
         return std::unexpected { InstantiationFailure { .kind = kind, .detail = std::move(detail) } };
+    }
+
+    /// What converting @p imports adds to a store, the root's code included: at most, as a code or a host
+    /// resource type the store holds already is not added again.
+    [[nodiscard]] ComponentRecords recordsOf(ResolvedImports const& imports)
+    {
+        auto records = ComponentRecords { .codes = 1 };
+        for (auto const& value: imports.values)
+        {
+            if (auto const* const instance = std::get_if<HostInstanceImport>(&value))
+            {
+                records.instanceValues += 1;
+                records.namedValues += instance->exports.size();
+                records.hostNames += instance->exports.size();
+            }
+            else if (std::holds_alternative<HostResourceImport>(value))
+                records.resourceTypes += 1;
+            else if (std::holds_alternative<ComponentImport>(value))
+                records.codes += 1;
+        }
+        return records;
     }
 
     /// The slot value an extern is.
@@ -145,26 +168,16 @@ namespace
         return sliced;
     }
 
-    /// How a store of @p engine sizes and caps its threads (D4): each fiber holds the engine's guest part
-    /// (compiled code's native stack; the interpreters keep guest frames on the heap) and the host part its
-    /// nesting is fitted to, or raised to hold it in Deterministic mode.
+    /// How a store of @p engine sizes and caps its threads (D4).
     [[nodiscard]] SchedulerConfig schedulerConfigOf(isoline::api::Engine const& engine,
                                                     ComponentLimits const& limits,
                                                     ConcurrencyConfig const& concurrency) noexcept
     {
         auto const& config = engine.config();
-        auto const fitted = isoline::runtime::fittedNesting(config.mode,
-                                                            limits.fiberHostReserveBytes,
-                                                            limits.maxNestedCalls,
-                                                            config.store.maxNestedInvocations,
-                                                            isoline::runtime::buildHopCost());
-        auto const guestBytes = config.engine == isoline::api::ExecutionEngine::Compiled
-                                    ? config.nativeStackBytes
-                                    : uint64_t { 0 };
         return SchedulerConfig { .maxThreads = limits.maxThreads,
-                                 .stackBytes = guestBytes + fitted.hostBytes,
+                                 .stackBytes = fiberStackBytesOf(config, limits),
                                  .stackBudgetBytes = limits.maxFiberStackBytes,
-                                 .nestingCap = fitted.nesting,
+                                 .nestingCap = fiberNestingOf(config, limits).nesting,
                                  .concurrency = concurrency };
     }
 
@@ -209,6 +222,23 @@ namespace
         };
     };
 } // namespace
+
+isoline::runtime::FittedNesting fiberNestingOf(isoline::api::EngineConfig const& engine,
+                                               ComponentLimits const& limits) noexcept
+{
+    return isoline::runtime::fittedNesting(engine.mode,
+                                           limits.fiberHostReserveBytes,
+                                           limits.maxNestedCalls,
+                                           engine.store.maxNestedInvocations,
+                                           isoline::runtime::buildHopCost());
+}
+
+uint64_t fiberStackBytesOf(isoline::api::EngineConfig const& engine, ComponentLimits const& limits) noexcept
+{
+    auto const guestBytes =
+        engine.engine == isoline::api::ExecutionEngine::Compiled ? engine.nativeStackBytes : uint64_t { 0 };
+    return guestBytes + fiberNestingOf(engine, limits).hostBytes;
+}
 
 fiber::IFiberStackAllocator& systemFiberStacks()
 {
@@ -379,7 +409,8 @@ struct ComponentStore::Instantiation
         return slots[index];
     }
 
-    /// Creates a frame running @p component, counting its instance and charging its slots first.
+    /// Creates a frame running @p component, counting its instance and charging its slots, and every record
+    /// its plan is known to make, first.
     [[nodiscard]] std::expected<Frame*, InstantiationFailure> createFrame(ComponentRef component)
     {
         if (store._resources.instances().size() >= store._limits.maxComponentInstances)
@@ -390,6 +421,8 @@ struct ComponentStore::Instantiation
             slotCount += count;
         if (auto charged = charge(slotCount); !charged)
             return std::unexpected { std::move(charged.error()) };
+        if (auto kept = store.chargeRecords(plan.fixedRecords); !kept)
+            return std::unexpected { std::move(kept.error()) };
         auto& frame = store._frames.emplace_back();
         frame.component = component;
         for (auto const [index, count]: core::views::enumerate(plan.slots.bySort))
@@ -401,6 +434,18 @@ struct ComponentStore::Instantiation
         store._bindings.emplace_back();
         store._roots.push_back(UnfinishedInstance);
         return &frame;
+    }
+
+    /// Binds @p resource to @p type in @p bindings, an entry of which is counted when it is a new one.
+    [[nodiscard]] std::expected<void, InstantiationFailure> bindResource(ResourceBindings& bindings,
+                                                                         types::ResourceTypeId resource,
+                                                                         ResourceTypeIndex type)
+    {
+        if (!bindings.isBound(resource))
+            if (auto kept = store.chargeRecords({ .bindings = 1 }); !kept)
+                return kept;
+        bindings.bind(resource, type);
+        return {};
     }
 
     /// Binds the resources a filled slot names (D5): a resource type slot to its runtime type; an
@@ -421,8 +466,7 @@ struct ComponentStore::Instantiation
             auto const* type = std::get_if<ResourceTypeIndex>(&value);
             if (type == nullptr)
                 return fail(InstantiationFailureKind::ImportMismatch); // uncovered(validated-slot)
-            bindings.bind(*resource, *type);
-            return {};
+            return bindResource(bindings, *resource, *type);
         }
         if (sort != binary::Sort::Instance)
             return {};
@@ -461,7 +505,8 @@ struct ComponentStore::Instantiation
                         found != nullptr ? std::get_if<ResourceTypeIndex>(&found->value) : nullptr;
                     if (runtimeType == nullptr)
                         return fail(InstantiationFailureKind::ImportMismatch);
-                    bindings.bind(*resource, *runtimeType);
+                    if (auto bound = bindResource(bindings, *resource, *runtimeType); !bound)
+                        return bound;
                 }
                 else if (auto const* nested = std::get_if<types::InstanceTypeId>(&entry.type))
                 {
@@ -591,6 +636,9 @@ struct ComponentStore::Instantiation
             return fail(InstantiationFailureKind::LimitExceeded, ComponentLimit::CoreInstances);
         auto const module =
             std::get<isoline::api::Module>(slot(frame, binary::Sort::CoreModule, step.module));
+        if (auto kept = store.chargeRecords({ .coreInstances = 1, .coreExports = module.exports().size() });
+            !kept)
+            return kept;
         // The arguments by name, so each import finds its own in O(log n).
         auto arguments = std::vector<std::pair<std::string_view, uint32_t>> {};
         arguments.reserve(step.arguments.size());
@@ -1025,6 +1073,21 @@ ComponentStore::~ComponentStore()
     _liveBytes->release(_hostNameBytes);
 }
 
+uint64_t ComponentStore::listSlackBytesBound() noexcept
+{
+    // Every deque of the store, of its resources and of its completions.
+    return isoline::runtime::Store::listSlackBytesBound()
+           + isoline::runtime::listSlackBytes<ComponentCode,
+                                              Frame,
+                                              ResourceBindings,
+                                              LiftedFunction,
+                                              CoreInstanceExports,
+                                              std::vector<NamedValue>,
+                                              std::string,
+                                              ComponentInstanceState,
+                                              CompletionRecord>();
+}
+
 std::string_view ComponentStore::exportNameOf(LiftedFunction const* function) const noexcept
 {
     if (function == nullptr)
@@ -1169,6 +1232,11 @@ std::expected<uint32_t, InstantiationFailure> ComponentStore::instantiate(
                 nameBytes += entry.first.size();
     if (!_liveBytes->charge(nameBytes))
         return fail(InstantiationFailureKind::LimitExceeded, ComponentLimit::LiveValueBytes);
+    if (auto kept = chargeRecords(recordsOf(imports)); !kept)
+    {
+        _liveBytes->release(nameBytes);
+        return std::unexpected { std::move(kept.error()) };
+    }
     _hostNameBytes += nameBytes;
     _state = StoreState::Instantiating;
     auto result = std::expected<uint32_t, InstantiationFailure> {};
@@ -1336,6 +1404,17 @@ std::expected<ResourceTypeIndex, InstantiationFailure> ComponentStore::hostResou
     _hostIdentities.push_back(resource.identity);
     _hostResources.emplace(resource.identity.get(), *type);
     return *type;
+}
+
+std::expected<void, InstantiationFailure> ComponentStore::chargeRecords(ComponentRecords const& records)
+{
+    auto const charged = _store->chargeInstanceBytes(isoline::api::ComponentRuntimeAccess::instanceBytesKey(),
+                                                     componentRecordBytes(records));
+    if (!charged)
+        // As the core store reports the same limit for a module instance.
+        return fail(InstantiationFailureKind::CoreInstantiation,
+                    isoline::api::InstantiateError { charged.error() });
+    return {};
 }
 
 ComponentCode const& ComponentStore::keep(ComponentCode const& code)

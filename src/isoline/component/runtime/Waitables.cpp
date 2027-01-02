@@ -257,7 +257,8 @@ void Subtask::deliverResolve(InstanceTables& instances) noexcept
         --lent.lendCount;
     }
     instances.budget().release(static_cast<uint32_t>(_lenders.size()));
-    _lenders.clear();
+    // Their storage goes with their charge: the guest may keep the subtask, and thousands like it.
+    std::vector<Lender> {}.swap(_lenders);
     _delivery = Delivery::Delivered;
 }
 

@@ -56,6 +56,7 @@ TEST_CASE("Limits.everyRowNamed")
     }
     CHECK(describe(LimitExceeded { Limit::GcHeapBytes }) == "GC heap bytes limit exceeded");
     CHECK(describe(LimitExceeded { Limit::HostRoots }) == "host roots limit exceeded");
+    CHECK(describe(LimitExceeded { Limit::InstanceBytes }) == "instance bytes limit exceeded");
 }
 
 TEST_CASE("Limits.limitValueReadsEveryField")
@@ -76,7 +77,8 @@ TEST_CASE("Limits.limitValueReadsEveryField")
                                       .maxSteps = 13,
                                       .maxFunctionInstances = 14,
                                       .maxGcHeapBytes = 15,
-                                      .maxHostRoots = 16 };
+                                      .maxHostRoots = 16,
+                                      .maxInstanceBytes = 17 };
     for (auto const& row: LimitTable)
         CHECK(limitValue(limits, row.limit) == static_cast<uint64_t>(row.limit) + 1);
 }
@@ -102,6 +104,7 @@ TEST_CASE("Limits.defaults")
     CHECK(limits.maxFunctionInstances == 4'194'304);
     CHECK(limits.maxGcHeapBytes == uint64_t { 1 } << 30);
     CHECK(limits.maxHostRoots == 65'536);
+    CHECK(limits.maxInstanceBytes == uint64_t { 1 } << 30);
 }
 
 TEST_CASE("Limits.eachRowNamesTheFieldItReads")
@@ -122,7 +125,8 @@ TEST_CASE("Limits.eachRowNamesTheFieldItReads")
                                         .maxSteps = 13,
                                         .maxFunctionInstances = 14,
                                         .maxGcHeapBytes = 15,
-                                        .maxHostRoots = 16 };
+                                        .maxHostRoots = 16,
+                                        .maxInstanceBytes = 17 };
     auto const fields = std::map<std::string_view, uint64_t> {
         { "maxCallDepth", 1 },
         { "maxStackValues", 2 },
@@ -140,6 +144,7 @@ TEST_CASE("Limits.eachRowNamesTheFieldItReads")
         { "maxFunctionInstances", 14 },
         { "maxGcHeapBytes", 15 },
         { "maxHostRoots", 16 },
+        { "maxInstanceBytes", 17 },
     };
     CHECK(fields.size() == LimitTable.size());
     for (auto const& row: LimitTable)

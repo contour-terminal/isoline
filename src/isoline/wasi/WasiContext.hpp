@@ -11,6 +11,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <expected>
+#include <limits>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -262,6 +263,14 @@ class WasiContext final: public component::api::IEmbedderState
     /// WasiLimits::maxHttpHostBytes; shared with each of them, which may outlive the context.
     [[nodiscard]] std::shared_ptr<HostByteBudget> const& httpBytes() const noexcept { return _httpBytes; }
 
+    /// The host bytes this store's streams hold, held to WasiLimits::maxStreamHostBytes; shared with every
+    /// pump (Pump.hpp), which may outlive the context.
+    [[nodiscard]] std::shared_ptr<HostByteBudget> const& streamBytes() const noexcept { return _streamBytes; }
+
+    /// The bytes queued on standardOutput() and standardError() and not yet written: a count without a cap,
+    /// shared with both, which outlive the context while they write.
+    [[nodiscard]] std::shared_ptr<HostByteBudget> const& outputBytes() const noexcept { return _outputBytes; }
+
     /// Standard input as WASI 0.2.9's input-streams read it, over standardInput()'s state.
     [[nodiscard]] std::shared_ptr<StandardInputReader> const& standardInputReader() const noexcept
     {
@@ -289,13 +298,15 @@ class WasiContext final: public component::api::IEmbedderState
         _preopens { std::move(preopens) },
         _insecureSeed { seed },
         _standardInput { std::make_shared<StandardInputState>(limits.maxStdinRemainder) },
+        _outputBytes { std::make_shared<HostByteBudget>(std::numeric_limits<std::size_t>::max()) },
         _standardOutput { std::make_shared<OrderedOutput>(
-            services.loop, services.standardOutput, limits.maxOutputBacklog) },
+            services.loop, services.standardOutput, limits.maxOutputBacklog, _outputBytes) },
         _standardError { std::make_shared<OrderedOutput>(
-            services.loop, services.standardError, limits.maxOutputBacklog) },
+            services.loop, services.standardError, limits.maxOutputBacklog, _outputBytes) },
         _standardInputReader { std::make_shared<StandardInputReader>(
             services.loop, _standardInput, services.standardInput, limits.maxReadChunk) },
-        _httpBytes { std::make_shared<HostByteBudget>(limits.maxHttpHostBytes) }
+        _httpBytes { std::make_shared<HostByteBudget>(limits.maxHttpHostBytes) },
+        _streamBytes { std::make_shared<HostByteBudget>(limits.maxStreamHostBytes) }
     {
     }
 
@@ -305,10 +316,12 @@ class WasiContext final: public component::api::IEmbedderState
     std::vector<Preopen> _preopens;
     InsecureSeed _insecureSeed;
     std::shared_ptr<StandardInputState> _standardInput;
+    std::shared_ptr<HostByteBudget> _outputBytes;
     std::shared_ptr<OrderedOutput> _standardOutput;
     std::shared_ptr<OrderedOutput> _standardError;
     std::shared_ptr<StandardInputReader> _standardInputReader;
     std::shared_ptr<HostByteBudget> _httpBytes;
+    std::shared_ptr<HostByteBudget> _streamBytes;
     std::optional<ExitRequest> _exitRequest {};
 };
 

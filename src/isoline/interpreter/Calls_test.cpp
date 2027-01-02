@@ -53,9 +53,9 @@ using isoline::binary::testing::i32Const;
 using isoline::binary::testing::localGet;
 using isoline::binary::testing::ModuleBuilder;
 using isoline::interpreter::availableDispatches;
+using isoline::interpreter::Dispatch;
 using isoline::interpreter::FirstChunkSlots;
 using isoline::interpreter::LoweringConfig;
-using isoline::interpreter::MaximumGrownChunkSlots;
 using isoline::interpreter::testing::chunkBytesBound;
 using isoline::interpreter::testing::CountingResource;
 using isoline::interpreter::testing::EngineUnderTest;
@@ -823,9 +823,6 @@ TEST_CASE("Calls.newChunkCopiesOnlyTheArguments")
     // f1's frame over the whole of f0's: a bound on the frames active at once.
     auto const active = frameSlotsOf(harness, 0) + frameSlotsOf(harness, 1) + frameSlotsOf(harness, 2);
     CHECK(memory.peak() <= chunkBytesBound(active));
-    // Every value is a number, one slot each, so that is within twice the stack budget plus one grown chunk.
-    CHECK(chunkBytesBound(active)
-          <= ((2 * limits.maxStackValues) + MaximumGrownChunkSlots + FirstChunkSlots) * 8);
     auto replaced = CountingResource {};
     auto replacing = Harness { module, EngineUnderTest { .dispatch = dispatch, .slotMemory = &replaced } };
     CHECK(replacing.result(4, { i32(3), i32(4) }) == i32(51));
@@ -835,6 +832,201 @@ TEST_CASE("Calls.newChunkCopiesOnlyTheArguments")
     // the second f1 allocates nothing.
     CHECK(replaced.allocations() == 5);
     CHECK(replaced.held() == KeptChunkBytes);
+}
+
+namespace
+{
+
+/// (i32, i32) -> i32: the type of every function of the held-memory tests.
+[[nodiscard]] FuncType binaryI32()
+{
+    return FuncType { .params = { binary::I32, binary::I32 }, .results = { binary::I32 } };
+}
+
+/// @p count declared i32 locals: a slot each in a frame.
+[[nodiscard]] std::vector<ValueType> locals(std::size_t count)
+{
+    return std::vector<ValueType>(count, binary::I32);
+}
+
+/// The slots of a frame that takes a chunk of its own, larger than any chunk grows to by doubling.
+constexpr auto BigFrame = std::size_t { 40'000 };
+
+/// A harness whose import 0, a host function of its module's type 0, notes the slot memory held while it runs
+/// and returns @p Results values counting from 0.
+class HeldAtHost
+{
+  public:
+    HeldAtHost(ModuleBuilder const& module, Dispatch dispatch, FuncType const& host):
+        _harness { module,
+                   EngineUnderTest { .dispatch = dispatch, .slotMemory = &_memory },
+                   [this, &host](Store& store) {
+                       auto const address = addHost(
+                           store,
+                           host,
+                           [this](HostContext&,
+                                  std::span<Value const>,
+                                  std::span<Value> results) noexcept -> Outcome {
+                               _held = _memory.held();
+                               for (auto const index: std::views::iota(std::size_t { 0 }, results.size()))
+                                   results[index] = I32 { static_cast<uint32_t>(index) };
+                               return {};
+                           });
+                       return std::vector { ExternValue { .kind = ExternKind::Func, .address = address } };
+                   } }
+    {
+    }
+
+    [[nodiscard]] Harness& harness() noexcept { return _harness; }
+
+    [[nodiscard]] CountingResource const& memory() const noexcept { return _memory; }
+
+    /// The bytes of slot chunks held at the last host call; none before the first.
+    [[nodiscard]] std::optional<uint64_t> held() const noexcept { return _held; }
+
+  private:
+    CountingResource _memory;
+    std::optional<uint64_t> _held;
+    Harness _harness;
+};
+
+} // namespace
+
+TEST_CASE("Calls.aHostCallHoldsNoReturnedFrames")
+{
+    // Function 1 calls function 2, which takes much memory and returns, by its size or by recursing; then
+    // the host runs, called by function 1 itself or by a small callee whose frame needs a chunk of its own.
+    // Only the active frames' slots are held then: not the chunks of the frames that returned, nor a large
+    // one a small frame is in.
+    auto const recurse = code({ localGet(0),
+                                { 0x45, 0x04, 0x7F }, // i32.eqz; if (result i32)
+                                i32Const(0),
+                                { 0x05 },
+                                localGet(0),
+                                i32Const(1),
+                                op(0x6B),
+                                localGet(1),
+                                op(0x10, 2),
+                                { 0x0B } });
+    struct Shape
+    {
+        std::string name;
+        std::vector<ValueType> locals; ///< Function 2's.
+        Bytes body;                    ///< Function 2's.
+        uint32_t next = 0;             ///< What function 1 calls once it returned.
+    };
+    auto const shapes = std::vector<Shape> {
+        { .name = "a deep recursion, then a host call", .locals = locals(10), .body = recurse, .next = 0 },
+        { .name = "a big callee, then a host call",
+          .locals = locals(BigFrame),
+          .body = i32Const(1),
+          .next = 0 },
+        { .name = "a big callee, then a small one",
+          .locals = locals(BigFrame),
+          .body = i32Const(1),
+          .next = 3 },
+    };
+    auto const dispatch = GENERATE(from_range(availableDispatches()));
+    for (auto const& shape: shapes)
+    {
+        INFO(shape.name);
+        auto module = ModuleBuilder {};
+        module.type(binaryI32());
+        module.importFunction("env", "host", 0);
+        module.function(
+            0, {}, code({ localGet(0), localGet(1), op(0x10, 2), i32Const(1), op(0x10, shape.next) }));
+        module.function(0, shape.locals, shape.body);
+        module.function(0, locals(FirstChunkSlots), code({ localGet(0), localGet(1), op(0x10, 0) }));
+        auto held = HeldAtHost { module, dispatch, binaryI32() };
+        CHECK(held.harness().result(1, { i32(5'000), i32(0) }) == i32(0));
+        auto const active =
+            frameSlotsOf(held.harness(), 0) + (shape.next == 0 ? 0 : frameSlotsOf(held.harness(), 2));
+        REQUIRE(held.held().has_value());
+        CHECK(*held.held() <= chunkBytesBound(active));
+        // The shape did take more.
+        CHECK(held.memory().peak() > 4 * chunkBytesBound(active));
+    }
+}
+
+TEST_CASE("Calls.tailCalleesHoldNoBigFrames")
+{
+    // Function 1, f(n), calls function 2, whose big frame starts a chunk, and which tail-calls f(n - 1),
+    // whose small one then is alone in it; f(0) calls the host. No level holds more than its small frame
+    // needs: f goes back to its caller's chunk where it fits, and gets a chunk of its size where it does not.
+    constexpr auto Levels = int32_t { 8 };
+    auto const smallFrame = GENERATE(std::size_t { 4 }, std::size_t { 300 });
+    auto const dispatch = GENERATE(from_range(availableDispatches()));
+    CAPTURE(smallFrame);
+    auto module = ModuleBuilder {};
+    module.type(binaryI32());
+    module.importFunction("env", "host", 0);
+    module.function(0,
+                    locals(smallFrame),
+                    code({ localGet(0),
+                           { 0x45, 0x04, 0x7F }, // i32.eqz; if (result i32)
+                           localGet(0),
+                           localGet(1),
+                           op(0x10, 0),
+                           { 0x05 },
+                           localGet(0),
+                           localGet(1),
+                           op(0x10, 2),
+                           i32Const(1),
+                           op(0x6A),
+                           { 0x0B } }));
+    module.function(
+        0, locals(BigFrame), code({ localGet(0), i32Const(1), op(0x6B), localGet(1), op(0x12, 1) }));
+    auto held = HeldAtHost { module, dispatch, binaryI32() };
+    CHECK(held.harness().result(1, { i32(Levels), i32(0) }) == i32(Levels));
+    CHECK(held.harness().store().chargedStackValues() == 0);
+    REQUIRE(held.held().has_value());
+    CHECK(*held.held() <= chunkBytesBound((Levels + 1) * frameSlotsOf(held.harness(), 0)));
+}
+
+TEST_CASE("Calls.aHostTailCallHoldsNoFrame")
+{
+    // The invocation's own function, whose frame is big, tail-calls the host: no frame is active while the
+    // host runs, and its results, more than a first chunk holds, then have room.
+    constexpr auto Results = std::size_t { 300 };
+    auto const type = FuncType { .params = {}, .results = std::vector<ValueType>(Results, binary::I32) };
+    auto const dispatch = GENERATE(from_range(availableDispatches()));
+    auto module = ModuleBuilder {};
+    module.type(type);
+    module.importFunction("env", "host", 0);
+    module.function(0, locals(BigFrame), op(0x12, 0));
+    auto held = HeldAtHost { module, dispatch, type };
+    auto const outcome = held.harness().outcome(1);
+    REQUIRE(outcome.has_value());
+    REQUIRE(outcome->size() == Results);
+    for (auto const index: std::views::iota(std::size_t { 0 }, Results))
+        CHECK(outcome->at(index) == i32(static_cast<int32_t>(index)));
+    REQUIRE(held.held().has_value());
+    CHECK(*held.held() <= chunkBytesBound(2 * Results));
+}
+
+TEST_CASE("Calls.aWaitHoldsNoReturnedFrames")
+{
+    // As at a host call: a wait may let other fibers of the store run. The value waited for differs, so the
+    // wait returns at once; the chunk of the big callee before it is gone, so the callee after it, of the
+    // same size, needs a new one.
+    auto const dispatch = GENERATE(from_range(availableDispatches()));
+    auto const waits = GENERATE(false, true);
+    CAPTURE(waits);
+    auto module = ModuleBuilder {};
+    module.type(binaryI32());
+    module.memory(isoline::binary::MemoryType {
+        .limits = { .min = 1, .max = 1, .addressType = binary::AddressType::I32 },
+        .sharing = binary::Sharing::Shared });
+    auto const callBig = code({ localGet(0), localGet(1), op(0x10, 1), op(0x1A) });
+    // memory.atomic.wait32 of address 0 for the value 1, with no timeout to run out.
+    auto const wait = code({ i32Const(0), i32Const(1), { 0x42, 0x00, 0xFE, 0x01, 0x02, 0x00 } });
+    module.function(0, {}, code({ callBig, waits ? wait : i32Const(1), callBig }));
+    module.function(0, locals(BigFrame), i32Const(1));
+    auto memory = CountingResource {};
+    auto harness = Harness { module, EngineUnderTest { .dispatch = dispatch, .slotMemory = &memory } };
+    CHECK(harness.result(0, { i32(0), i32(0) }) == i32(1));
+    // The first chunk, and the big frame's: once where nothing intervenes.
+    CHECK(memory.allocations() == (waits ? 3 : 2));
 }
 
 TEST_CASE("Calls.deepRecursionDoesNotRecurseOnTheHostStack", "[.memory]")

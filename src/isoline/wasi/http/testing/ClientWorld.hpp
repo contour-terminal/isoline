@@ -124,9 +124,10 @@ struct SeenRequest
 /// What a test server answers.
 struct Reply
 {
-    uint16_t status = 200;                                      ///< The status.
-    std::string body {};                                        ///< The body.
-    std::vector<std::pair<std::string, std::string>> fields {}; ///< The head's fields.
+    uint16_t status = 200;                                        ///< The status.
+    std::string body {};                                          ///< The body.
+    std::vector<std::pair<std::string, std::string>> fields {};   ///< The head's fields.
+    std::vector<std::pair<std::string, std::string>> trailers {}; ///< The trailers; with one, sent chunked.
 };
 
 /// How a test server treats a connection.
@@ -212,7 +213,10 @@ class TestServer
             response.head.status = _reply.status;
             for (auto const& [name, value]: _reply.fields)
                 std::ignore = response.head.fields.append(name, value);
-            response.body = std::make_unique<core::http::BufferBodySource>(_reply.body);
+            auto trailers = core::http::Fields {};
+            for (auto const& [name, value]: _reply.trailers)
+                std::ignore = trailers.append(name, value);
+            response.body = std::make_unique<core::http::BufferBodySource>(_reply.body, std::move(trailers));
             co_return response;
         }
 

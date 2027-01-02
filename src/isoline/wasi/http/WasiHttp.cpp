@@ -218,7 +218,8 @@ typed::HostResult<ConsumedStreams> HostHttpTypes::consumed(typed::HostCall& call
                                std::move(body),
                                res,
                                _environment.fields(),
-                               _host->limits().maxReadChunk);
+                               _host->limits().maxReadChunk,
+                               call.state<WasiContext>().streamBytes());
     if (!streams)
         // uncovered-begin(store-refused-end)
         return std::unexpected { hostFailure(WasiHostFailure::HostEndRefused) };

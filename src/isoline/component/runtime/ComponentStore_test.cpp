@@ -192,6 +192,161 @@ TEST_CASE("ComponentStore.failedInstantiationLocksDown")
     CHECK(failureOf(harness.instantiate()).kind == InstantiationFailureKind::LockedDown);
 }
 
+TEST_CASE("ComponentStore.instanceBytesRefuseARepeatedCoreModule")
+{
+    // A component instantiates one core module as often as it likes: the instances' bytes add up.
+    auto const engine = GENERATE(from_range(Engines));
+    auto const bytesOfTwo = [&] {
+        auto harness = Harness { coreInstances(2), HarnessOptions { .engine = engine } };
+        std::ignore = harness.instance();
+        return harness.store->coreStore().used(isoline::api::Limit::InstanceBytes);
+    }();
+    auto storeLimits = isoline::api::StoreLimits {};
+    // What the component keeps of both is charged before the first is made; the second's own do not fit.
+    storeLimits.maxInstanceBytes = bytesOfTwo - 1;
+    auto harness =
+        Harness { coreInstances(2), HarnessOptions { .engine = engine, .storeLimits = storeLimits } };
+    auto const failure = failureOf(harness.instantiate());
+    CHECK(failure.kind == InstantiationFailureKind::CoreInstantiation);
+    auto const& error = std::get<isoline::api::InstantiateError>(failure.detail);
+    CHECK(std::get<isoline::api::LimitExceeded>(error).limit == isoline::api::Limit::InstanceBytes);
+    CHECK(harness.store->coreStore().used(isoline::api::Limit::Instances) == 1);
+}
+
+namespace
+{
+
+/// A component that makes a store keep one record of every kind at least, but for what only a host supplies.
+constexpr auto EveryRecord = std::string_view { R"((component
+  (type $own (resource (rep i32)))
+  (core module $m (func (export "f")) (func (export "g")))
+  (core instance $i (instantiate $m))
+  (core instance $bundle (export "h" (func $i "f")))
+  (func $lifted (canon lift (core func $bundle "h")))
+  (core func (canon lower (func $lifted)))
+  (core func (canon resource.new $own))
+  (instance $synthesized (export "k" (func $lifted)))
+  (component $inner
+    (import "f" (func $f))
+    (export "again" (func $f)))
+  (instance (instantiate $inner (with "f" (func $lifted))))
+  (component $user (import "i" (instance (export "r" (type (sub resource))))))
+  (instance $types (export "r" (type $own)))
+  (instance (instantiate $user (with "i" (instance $types))))
+  (export "out" (func $lifted))))" };
+
+/// The limit @p failure names as exceeded; none: it has another reason.
+[[nodiscard]] std::optional<isoline::api::Limit> storeLimitOf(InstantiationFailure const& failure)
+{
+    auto const* const error = std::get_if<isoline::api::InstantiateError>(&failure.detail);
+    if (auto const* const exceeded =
+            error == nullptr ? nullptr : std::get_if<isoline::api::LimitExceeded>(error))
+        return exceeded->limit;
+    auto const* const define = std::get_if<isoline::api::DefineError>(&failure.detail);
+    if (auto const* const exceeded =
+            define == nullptr ? nullptr : std::get_if<isoline::api::LimitExceeded>(define))
+        return exceeded->limit;
+    return std::nullopt;
+}
+
+} // namespace
+
+TEST_CASE("ComponentStore.instanceBytesCountEachComponentRecord")
+{
+    using isoline::component::runtime::componentRecordBytes;
+    using isoline::component::runtime::ComponentRecords;
+    // One definition more, and exactly its records are counted more: nothing here is the core store's.
+    struct Row
+    {
+        std::string_view name;    ///< What the definition is.
+        std::string_view text;    ///< It.
+        ComponentRecords records; ///< What it makes the store keep.
+    };
+    auto const usedBy = [](std::string_view definitions) {
+        auto harness = Harness { isoline::component::runtime::testing::componentOfText(
+            std::string { "(component (component $empty) (core module $none) " }
+                .append(definitions)
+                .append(")")) };
+        std::ignore = harness.instance();
+        return harness.store->coreStore().used(isoline::api::Limit::InstanceBytes);
+    };
+    auto const empty = usedBy("");
+    // Its own instance, its exports' empty list and its code; the slots of $empty and $none.
+    CHECK(empty == componentRecordBytes({ .instances = 1, .slots = 2, .instanceValues = 1, .codes = 1 }));
+    for (auto const& row: std::to_array<Row>({
+             { .name = "a component instance",
+               .text = "(instance (instantiate $empty))",
+               .records = { .instances = 1, .slots = 1, .instanceValues = 1 } },
+             { .name = "an instance of inline exports",
+               .text = R"((instance (export "c" (component $empty)) (export "m" (core module $none))))",
+               .records = { .slots = 1, .instanceValues = 1, .namedValues = 2 } },
+             { .name = "a core instance of no exports",
+               .text = "(core instance)",
+               .records = { .slots = 1, .coreInstances = 1 } },
+             { .name = "a resource type",
+               .text = "(type (resource (rep i32)))",
+               .records = { .slots = 1, .resourceTypes = 1, .bindings = 1 } },
+         }))
+    {
+        CAPTURE(row.name);
+        CHECK(usedBy(row.text) - empty == componentRecordBytes(row.records));
+    }
+}
+
+TEST_CASE("ComponentStore.instanceBytesCountAHostsExports")
+{
+    using isoline::component::runtime::componentRecordBytes;
+    // One function more of an instance the host supplies: its entry, and the store's copy of its name.
+    auto const usedWith = [](uint32_t functions) {
+        auto text = std::string { R"((component (import "i" (instance)" };
+        auto instance = isoline::component::runtime::HostInstanceImport {};
+        auto imports = importsOf({ hostFunction([](ComponentStore&, Values const&, ValueBuilder&) {
+            return std::expected<void, isoline::api::HostFailure> {};
+        }) });
+        for (auto const index: std::views::iota(uint32_t { 0 }, functions))
+        {
+            auto const name = "f" + std::to_string(index);
+            text += " (export \"" + name + "\" (func))";
+            instance.exports.emplace_back(name, 0);
+        }
+        imports.values.emplace_back(std::move(instance));
+        imports.imports = { 1 };
+        auto harness = Harness { isoline::component::runtime::testing::componentOfText(text + ")))") };
+        std::ignore = harness.instance(imports);
+        return harness.store->coreStore().used(isoline::api::Limit::InstanceBytes);
+    };
+    CHECK(usedWith(2) - usedWith(1) == componentRecordBytes({ .namedValues = 1, .hostNames = 1 }));
+}
+
+TEST_CASE("ComponentStore.instanceBytesRefuseEveryRecord")
+{
+    // However little the limit leaves, the instantiation is refused by it, before the record that does not
+    // fit, and locks the store down; with all that it takes, it succeeds.
+    auto const bytes = isoline::component::runtime::testing::componentOfText(EveryRecord);
+    auto const needed = [&] {
+        auto harness = Harness { bytes };
+        std::ignore = harness.instance();
+        return harness.store->coreStore().used(isoline::api::Limit::InstanceBytes);
+    }();
+    auto const instantiated = [&](uint64_t limit) {
+        auto storeLimits = isoline::api::StoreLimits {};
+        storeLimits.maxInstanceBytes = limit;
+        auto harness = Harness { bytes, HarnessOptions { .storeLimits = storeLimits } };
+        auto const outcome = harness.instantiate();
+        CAPTURE(limit, needed);
+        CHECK(harness.store->coreStore().used(isoline::api::Limit::InstanceBytes) <= limit);
+        if (!outcome)
+            CHECK(storeLimitOf(outcome.error()) == isoline::api::Limit::InstanceBytes);
+        return outcome.has_value();
+    };
+    CHECK(instantiated(needed));
+    CHECK_FALSE(instantiated(needed - 1));
+    // No record takes less than this, so every one of them is the first that does not fit at some limit.
+    constexpr auto Step = uint64_t { 64 };
+    for (auto const index: std::views::iota(uint64_t { 0 }, needed / Step))
+        CHECK_FALSE(instantiated(index * Step));
+}
+
 TEST_CASE("ComponentStore.startTrapLocksDown")
 {
     auto const engine = GENERATE(from_range(Engines));

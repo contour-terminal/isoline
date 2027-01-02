@@ -918,7 +918,17 @@ instantiation would exceed refuses it with `LimitExceeded`. The defaults:
 - `maxFunctionInstances` (functions): 4194304 functions
 - `maxGcHeapBytes` (GC heap bytes): 1073741824 bytes
 - `maxHostRoots` (host roots): 65536 roots
+- `maxInstanceBytes` (instance bytes): 1073741824 bytes
 <!-- limits:end -->
+
+`maxInstanceBytes` counts what the store keeps of its module instances beside their memories' bytes and their
+tables' elements: each instance's index spaces, exports, data views and element segments (16 bytes an item, dropped
+segments included), and a record for every function, table, memory, global, tag and type, a host's as well. The
+count is an upper bound, the same in every engine and on every platform. A component's store counts what it keeps of
+its component instances there too: an entry for every index of their index spaces and for every export, and a record
+for each instance, lifted or lowered function, built-in and resource type. `component::api::ComponentStore::used()`
+reads the count. An instantiation or a host function past it
+is refused; a global, table, memory or tag the host makes itself is counted, not refused.
 
 The block is generated from `runtime::LimitTable` and `StoreLimits {}`; `PublishedLimits.docsMatchTables`
 fails, printing the block as it should read, when the two part. A frame costs its static size against
@@ -1490,6 +1500,11 @@ callback may answer while another thread resolves. `cancelled` is allowed only a
 - `fail(failure)` ends the call in `failure`, and the store locks down, as for a synchronous host function.
 - `onCancel(callback)` registers what runs on the store's thread when the caller asks for the call's
   cancellation (`subtask.cancel`, or `PendingCall::cancel`); the host answers `cancelled()`, or resolves anyway.
+- `holdArguments(charge)` keeps what the arguments count against `maxLiveValueBytes`, for a host that made its own
+  objects of them and holds those while it works: `std::move(args).takeCharge()` frees the values and hands the
+  charge over. It is given back when the host settles the call or lets go of the completion, and not before, though
+  the caller cancelled the call, or the store is gone. A typed function (`asyncFunctionType`) does so by itself. A
+  host that keeps the `Values` needs none of it: they are charged as long as they live.
 - **Abandonment.** A completion whose last reference ends unsettled abandons the call: it never resolves and
   no longer counts as outstanding, so that a guest only it could wake deadlocks instead of waiting for ever
   (the reference's `never-return`). A callback or producer that captures its own completion keeps the call

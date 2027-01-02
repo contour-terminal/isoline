@@ -1470,4 +1470,10 @@ runtime::ForwarderBinding Store::bindForwarder([[maybe_unused]] ForwarderKey key
     return _runtime.bindForwarder(importer._address, function);
 }
 
+std::expected<void, LimitExceeded> Store::chargeInstanceBytes([[maybe_unused]] InstanceBytesKey key,
+                                                              uint64_t bytes) noexcept
+{
+    return _runtime.chargeInstanceBytes(bytes);
+}
+
 } // namespace isoline::api

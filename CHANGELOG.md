@@ -21,6 +21,20 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
   (`thread.new-indirect` and the other thread built-ins of the component model). In `serve`, a request's handler may
   have 15 threads beside its own, and what they still do after the response ends with `--post-response-grace`
   ([cli.md](docs/cli.md#threads-in-a-service)).
+- **`isoline serve` limits the stack values of a request to 262,144**, over all its threads (`maxStackValues`; it was
+  4,194,304). A guest whose nested calls hold more now traps, and its request is answered 500: 10,000 nested calls, the
+  most a store allows, still fit for functions of up to about 20 locals ([cli.md](docs/cli.md#serve-input-options)).
+- **`isoline serve` limits what else a request may hold**: 64 MiB of GC heap, both halves of it (`maxGcHeapBytes`; it was
+  1 GiB), 16 MiB of live component values (`maxLiveValueBytes`; 256 MiB), 16,384 handles (`maxHandles`; 1,000,000) in
+  1,000 component instances (`maxComponentInstances`; 10,000), and 65,536 exception values (`maxExceptionValues`;
+  1,048,576). A guest that goes past one traps, and its request is answered 500
+  ([cli.md](docs/cli.md#the-memory-of-a-request)). And 64 MiB for the instances of its component (`maxInstanceBytes`):
+  a component whose instances take more is refused before the serve listens, with exit status 126.
+- **A store limits the bytes its module instances take**, to 1 GiB by default (`StoreLimits::maxInstanceBytes`,
+  `ISOLINE_LIMIT_INSTANCE_BYTES`): the references of their element segments, their exports, functions, globals and
+  types, and what a component's store keeps of its component instances, which `component::api::ComponentStore::used()`
+  reads. Before, a component that instantiated one core module many times could take any number
+  ([embedding.md](docs/embedding.md)).
 - **`isoline run --invoke` initializes a reactor**: a core module that exports `_initialize`, and no `_start`, has it
   called once before the export that is invoked, as WASI's application ABI asks. A C++ module's global constructors
   run so.
@@ -33,6 +47,38 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 - **`read-via-stream` of `wasi:filesystem` reads a file to its end.** A component got the first 64 KiB of a longer
   file, and then the end of the stream, without an error.
+- **`--memory-budget` of `isoline serve` counts what a request may really take**: the whole stack of each of its
+  threads, the calls in progress of the interpreters, its tables, its live component values and handles, the instances
+  of its component, and the GC heap and exceptions of a component that can use them. It counted 100 to 132 MiB, while
+  a request could hold 500 MiB and more. A request counts for more now, so the default budget admits fewer at once:
+  with compiled code 29 instead of 40, or 10 instead of 31 with `--mode deterministic`; with the interpreter 19
+  instead of 40 ([cli.md](docs/cli.md#the-memory-of-a-request)). A `--memory-budget` that worked may now be below one
+  request, and serve then exits 125 before it listens: the least is 141 MiB with compiled code, 393 MiB with
+  `--mode deterministic`, 210 MiB with the interpreter and 197 MiB with the reference interpreter; 64 MiB more for a
+  component that uses the GC heap, and 11 MiB more for one that throws exceptions.
+- **The headers a peer sent count against `maxHttpHostBytes`** (4 MiB for each store), as the guest's own do: those of
+  the request, of the responses to its own requests, of trailers, and every clone of them. A guest could keep any number.
+  Past the limit `send` answers `internal-error`, and a clone traps.
+- **What a guest gave back no longer stays in the host's memory**: a subtask that returned the handles lent to it kept
+  the list of them until it was dropped, and a wasi:http `fields` kept the room of its deleted entries. A guest that kept
+  thousands of either made the host hold hundreds of MiB that no limit counted.
+- **What the host holds of a guest's streams is limited**, to 64 MiB for each store by default
+  (`WasiLimits::maxStreamHostBytes`, `ISOLINE_WASI_LIMIT_STREAM_HOST_BYTES`) and 1 MiB for a request of `isoline serve`:
+  the chunks it took from standard output, files, TCP and HTTP bodies until they are written, and those it read for the
+  guest until they are taken, also after the guest dropped the stream. Nothing counted them before. As the budget fills,
+  chunks get smaller, and a stream past it fails at once with the error its interface has for it
+  ([wasi.md](docs/wasi.md)). What small writes to a WASI 0.2 output stream queue takes little more than its bytes now;
+  single bytes took 73 times theirs.
+- **The arguments of an asynchronous host call count against `maxLiveValueBytes` until the call is done.** They counted
+  only until it started, so a guest that started and cancelled calls with long strings could make the host keep any
+  number of them. A host function of your own that copies its arguments keeps the charge with
+  `IHostCompletion::holdArguments()`, which an implementation of `IHostCompletion` must now have
+  ([embedding.md](docs/embedding.md)).
+- **`isoline_wasi_host_run_until` reports `ISOLINE_RUN_DONE` for a host function called straight from the embedder**, one
+  the component exports as it imports it. It said `ISOLINE_RUN_IDLE` although the call had just returned or been
+  cancelled.
+- **A path of more than 98,301 bytes is `name-too-long` and a datagram of more than 65,527 `datagram-too-large`** before
+  the call waits for a thread or for the socket, on every system.
 - **`isoline serve` no longer crashes when it is stopped while a request waits for a store**
   (`--max-concurrent-requests`, `--memory-budget`). Such a request may still be served within `--drain-timeout`, and is
   refused after it.

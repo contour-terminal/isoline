@@ -238,7 +238,7 @@ class HostResponse final: public generated::http::types::IResponse
     /// @param body The body.
     /// @param environment The resource types and the limits.
     /// @param charge What it holds against its store's WasiLimits::maxHttpHostBytes, already charged for
-    ///        itself: a guest's response's (`response.new`); none for one a peer sent.
+    ///        itself, whoever made it: the guest (`response.new`) or a peer.
     HostResponse(StatusCode status,
                  std::shared_ptr<FieldsData> headers,
                  MessageBody body,

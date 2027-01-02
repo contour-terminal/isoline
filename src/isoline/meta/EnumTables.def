@@ -603,6 +603,7 @@ ISOLINE_SOURCE_LOCAL_TABLE("interpreter/Lowering.cpp", operands, "not a table: l
 ISOLINE_SOURCE_LOCAL_TABLE("interpreter/LoweringTable.hpp", table, "the working copy of a consteval spread (spreadLoweringRows(), spreadTerminators()) that becomes LoweringTable or the continuation table")
 ISOLINE_SOURCE_LOCAL_TABLE("runtime/ConstantExpression.cpp", ArithmeticTable, "keyed by Opcode, a subset: extended-const's six operations, whose bit-level evaluators only the file runs")
 ISOLINE_SOURCE_LOCAL_TABLE("runtime/ConstantExpression.cpp", AllocationTable, "keyed by Opcode, a subset: the five GC instructions a constant expression allocates with, whose allocations only the file runs")
+ISOLINE_SOURCE_LOCAL_TABLE("runtime/Instantiate.cpp", imported, "indexed by ExternKind, no row struct; local to Instantiation::prepare(): how many imports of each kind the instance has")
 ISOLINE_SOURCE_LOCAL_TABLE("runtime/Store.cpp", claims, "keyed by Limit, a subset in Limit order; local to Store::checkInstanceDemand(), its rows hold the demand computed per call")
 ISOLINE_SOURCE_LOCAL_TABLE("runtime/Store.cpp", Usages, "indexed by Limit; local to Store::used(), whose accessors its rows name")
 ISOLINE_SOURCE_LOCAL_TABLE("text/Annotations.cpp", AnnotationReaders, "one reader per AnnotationKind, no row struct; it names the file's readers")

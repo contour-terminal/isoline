@@ -43,10 +43,12 @@ enum class Limit : uint8_t
     Functions,   ///< The functions of the store, host functions and module instances' alike.
     GcHeapBytes, ///< The bytes the GC heap reserves, both halves; past it, AllocationLimitExceeded.
     HostRoots,   ///< The GC references the host owns at once (D9).
+    /// The bytes of the records of the store's module instances and of what they define (InstanceBytes.hpp).
+    InstanceBytes,
 };
 
 /// The last Limit enumerator; it must name whichever enumerator is listed last above.
-inline constexpr auto LastLimit = Limit::HostRoots;
+inline constexpr auto LastLimit = Limit::InstanceBytes;
 
 /// The limits a store keeps to, fixed at its construction: everything a guest may claim of the host's
 /// stack and memory. Every count and size here caps the whole store, all its instances together, so
@@ -107,12 +109,8 @@ struct StoreLimits
 
     /// How many module instances the store may hold.
     ///
-    /// It counts instances, not their size: an instance's functions, globals, element items and data
-    /// views are not charged, so a store may hold up to maxInstances times the largest module's
-    /// footprint. That is acceptable while instantiation is embedder-driven, as it is: the embedder
-    /// chooses which modules to instantiate, and each one's footprint is linear in its size (the
-    /// memory-bounds suite checks it). Once guests can instantiate (the component model), this must charge
-    /// size.
+    /// It counts instances, not their size, which maxInstanceBytes bounds: a component instantiates its core
+    /// modules as often as it likes.
     uint32_t maxInstances = 10'000;
 
     /// How many exceptions the store may hold at once; a throw past it traps with ExceptionLimitExceeded.
@@ -160,6 +158,15 @@ struct StoreLimits
     /// How many GC references the host may own at once (D9): each a slot of the store's root table. At most
     /// MaxHostRoots, the slot index's bits in a handle.
     uint32_t maxHostRoots = 65'536;
+
+    /// How many bytes the records of the store's module instances may take: each instance's index spaces,
+    /// element segments (16 bytes an item), data views and exports, and one record for every function, table,
+    /// memory, global, tag and type of the store, a host's as well (InstanceBytes.hpp), but neither a
+    /// memory's bytes nor a table's elements, which have limits of their own; and, of a component store, what
+    /// it keeps of its component instances (component/runtime/RecordBytes.hpp). An upper bound, the same in
+    /// every engine and on every platform, that only grows: no instance is removed, and a dropped segment is
+    /// not taken off. Instantiation checks an instance's before it takes any of it.
+    uint64_t maxInstanceBytes = uint64_t { 1 } << 30;
 };
 
 /// The most host roots a store may allow (StoreLimits::maxHostRoots): 2^20, the slot index's bits in a
@@ -330,6 +337,11 @@ inline constexpr auto LimitTable = std::to_array<LimitRow>({
       .unit = "roots",
       .field = "maxHostRoots",
       .value = [](StoreLimits const& limits) noexcept -> uint64_t { return limits.maxHostRoots; } },
+    { .limit = Limit::InstanceBytes,
+      .name = "instance bytes",
+      .unit = "bytes",
+      .field = "maxInstanceBytes",
+      .value = [](StoreLimits const& limits) noexcept -> uint64_t { return limits.maxInstanceBytes; } },
 });
 
 static_assert(meta::firstMisplacedRow<LastLimit>(LimitTable, &LimitRow::limit) == meta::NoMisplacedRow,
@@ -583,8 +595,8 @@ static_assert(std::to_underlying(LastRefusal) < std::numeric_limits<uint8_t>::ma
               "every Refusal and MaximumClamp, plus one, fits a GrowthRecord's byte");
 
 /// What one instantiation will claim of the store's limits beyond the instance itself: its defined
-/// (not imported) memories and tables, their declared minimum sizes, the types it interns anew, its tags
-/// and its functions.
+/// (not imported) memories and tables, their declared minimum sizes, the types it interns anew, its tags,
+/// functions and globals, and its own bytes.
 struct InstanceDemand
 {
     std::size_t memories = 0;   ///< The memories it defines.
@@ -594,6 +606,9 @@ struct InstanceDemand
     uint64_t typeUnits = 0;     ///< The type units of the types the store does not hold yet.
     std::size_t tags = 0;       ///< The tags it defines.
     std::size_t functions = 0;  ///< The functions it defines.
+    std::size_t types = 0;      ///< The types the store does not hold yet.
+    std::size_t globals = 0;    ///< The globals it defines.
+    uint64_t ownBytes = 0;      ///< What it takes beside their records (instanceBytesOf()).
 };
 
 /// Why the store did not allocate a memory, a table or a function: a limit it caps, or another refusal.

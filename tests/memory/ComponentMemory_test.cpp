@@ -9,11 +9,18 @@
 // through indices, so a hostile type graph is refused at its depth or effective size where it is
 // interned, holding no more than the types read so far.
 
+#include <core/async/IExecutor.hpp>
+#include <core/async/Offload.hpp>
+#include <core/async/Task.hpp>
+#include <core/async/testing/ManualExecutor.hpp>
+
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/generators/catch_generators.hpp>
 
+#include <array>
 #include <cstddef>
 #include <cstdint>
+#include <expected>
 #include <format>
 #include <initializer_list>
 #include <limits>
@@ -38,6 +45,7 @@
 #include <isoline/component/api/Linker.hpp>
 #include <isoline/component/api/Typed.hpp>
 #include <isoline/component/api/testing/ApiFixtures.hpp>
+#include <isoline/component/api/typed/AsyncTask.hpp>
 #include <isoline/component/binary/Decoder.hpp>
 #include <isoline/component/binary/testing/Builder.hpp>
 #include <isoline/component/binary/testing/ComponentFixtures.hpp>
@@ -52,6 +60,7 @@
 #include <isoline/component/validate/ValidatedComponent.hpp>
 #include <isoline/component/validate/Validator.hpp>
 #include <isoline/component/validate/testing/CoreModuleValidator.hpp>
+#include <isoline/fiber/testing/SystemFiberStacks.hpp>
 
 using isoline::component::ComponentFeatureSet;
 using isoline::component::ComponentLimit;
@@ -1114,6 +1123,215 @@ TEST_CASE("ComponentMemory.manyExportsInManyInstances")
     CHECK(linear(single.peakBytes, twice.peakBytes));
 }
 
+namespace
+{
+
+/// A component with many of one kind of definition, and how many times over what they make a store keep may
+/// be counted.
+struct RecordShape
+{
+    std::string_view name;              ///< What it has many of.
+    std::string_view prelude;           ///< The definitions they use.
+    std::string (*one)(uint32_t index); ///< One of them, by its index.
+    uint64_t slack;                     ///< The most times over it is counted.
+};
+
+/// A core function and a component function that lifts it.
+constexpr auto OneFunction = std::string_view { R"(
+  (core module $m (memory (export "mem") 0) (func (export "f")))
+  (core instance $i (instantiate $m))
+  (alias core export $i "mem" (core memory $mem))
+  (alias core export $i "f" (core func $f))
+  (func $g (canon lift (core func $f)))
+  (type $own (resource (rep i32)))
+  (type $s (stream u8)))" };
+
+/// The kinds of records a component's definitions make a store keep (component::runtime::ComponentRecords),
+/// each with the definitions that make it.
+constexpr auto RecordShapes = std::to_array<RecordShape>({
+    { .name = "nothing", .prelude = "", .one = [](uint32_t) { return std::string {}; }, .slack = 4 },
+    { .name = "component instances",
+      .prelude = "(component $c)",
+      .one = [](uint32_t) { return std::string { "(instance (instantiate $c))" }; },
+      .slack = 4 },
+    { .name = "aliases",
+      .prelude = OneFunction,
+      .one = [](uint32_t) { return std::string { R"((alias core export $i "f" (core func)))" }; },
+      .slack = 4 },
+    { .name = "core instances",
+      .prelude = OneFunction,
+      .one = [](uint32_t) { return std::string { "(core instance (instantiate $m))" }; },
+      .slack = 4 },
+    { .name = "core instances of inline exports",
+      .prelude = OneFunction,
+      .one =
+          [](uint32_t) {
+              return std::string { R"((core instance (export "a" (func $f)) (export "b" (func $f))))" };
+          },
+      .slack = 4 },
+    { .name = "instances of inline exports",
+      .prelude = OneFunction,
+      .one =
+          [](uint32_t) {
+              return std::string { R"((instance (export "a" (func $g)) (export "b" (func $g))))" };
+          },
+      .slack = 4 },
+    { .name = "exports",
+      .prelude = OneFunction,
+      .one = [](uint32_t index) { return std::format(R"((export "e{}" (func $g)))", index); },
+      .slack = 4 },
+    { .name = "lifted functions",
+      .prelude = OneFunction,
+      .one = [](uint32_t) { return std::string { "(func (canon lift (core func $f) (memory $mem)))" }; },
+      .slack = 4 },
+    { .name = "lowered functions",
+      .prelude = OneFunction,
+      .one = [](uint32_t) { return std::string { "(core func (canon lower (func $g) (memory $mem)))" }; },
+      .slack = 4 },
+    { .name = "resource built-ins",
+      .prelude = OneFunction,
+      .one = [](uint32_t) { return std::string { "(core func (canon resource.drop $own))" }; },
+      .slack = 8 },
+    { .name = "task.return",
+      .prelude = OneFunction,
+      .one =
+          [](uint32_t) {
+              return std::string { "(core func (canon task.return (result string) (memory $mem)))" };
+          },
+      .slack = 8 },
+    { .name = "context.get",
+      .prelude = OneFunction,
+      .one = [](uint32_t) { return std::string { "(core func (canon context.get i32 0))" }; },
+      .slack = 8 },
+    { .name = "stream.read",
+      .prelude = OneFunction,
+      .one =
+          [](uint32_t) { return std::string { "(core func (canon stream.read $s async (memory $mem)))" }; },
+      .slack = 8 },
+    { .name = "waitable-set.wait",
+      .prelude = OneFunction,
+      .one = [](uint32_t) { return std::string { "(core func (canon waitable-set.wait (memory $mem)))" }; },
+      .slack = 8 },
+    { .name = "resource types",
+      .prelude = "",
+      .one = [](uint32_t) { return std::string { "(type (resource (rep i32)))" }; },
+      .slack = 8 },
+});
+
+} // namespace
+
+TEST_CASE("ComponentMemory.instanceBytesCoverWhatIsHeld")
+{
+    // What Limit::InstanceBytes counts for a component instance is no less than what instantiating it
+    // allocates, for a component of many of each definition, and little enough more that the limit means
+    // something. Of any engine: what the component layer keeps does not depend on it.
+    constexpr auto Count = uint32_t { 500 };
+    constexpr auto Instances = 6;
+    // A store's lists of records grow by blocks, of which the last is part empty.
+    auto const slackBytes = isoline::component::runtime::ComponentStore::listSlackBytesBound();
+    // An instance of nothing counts for the same on every platform: what the records of one take with the
+    // largest standard library. It is held to a figure of its own, as what it allocates says nothing: with
+    // libc++ it finds its place in a block that the first instance made. So maxInstanceBytes of serve, 64
+    // MiB, still allows 8,000 of them.
+    constexpr auto MostOfNothing = uint64_t { 8192 };
+    auto const ofNothing = [] {
+        auto harness = Harness { isoline::component::runtime::testing::componentOfText("(component)") };
+        auto const counted = [&] {
+            return harness.store->coreStore().used(isoline::api::Limit::InstanceBytes);
+        };
+        REQUIRE(harness.instantiate().has_value());
+        auto const first = counted();
+        REQUIRE(harness.instantiate().has_value());
+        return counted() - first;
+    }();
+    CHECK(ofNothing > 0);
+    CHECK(ofNothing <= MostOfNothing);
+    for (auto const& shape: RecordShapes)
+    {
+        CAPTURE(shape.name);
+        auto text = std::string { "(component " }.append(shape.prelude);
+        for (auto const index: std::views::iota(uint32_t { 0 }, Count))
+            text.append("\n").append(shape.one(index));
+        text += ")";
+        auto harness = Harness { isoline::component::runtime::testing::componentOfText(text) };
+        auto const counted = [&] {
+            return harness.store->coreStore().used(isoline::api::Limit::InstanceBytes);
+        };
+        // The first makes what the store holds once.
+        REQUIRE(harness.instantiate().has_value());
+        auto const before = counted();
+        auto const scope = AllocationScope {};
+        for ([[maybe_unused]] auto const round: std::views::iota(0, Instances))
+            REQUIRE(harness.instantiate().has_value());
+        auto const added = counted() - before;
+        auto const held = scope.retainedBytes();
+        auto const peak = scope.peakBytes();
+        CAPTURE(added, held, peak);
+        CHECK(added + slackBytes >= held);
+        // What an instance of nothing counts for is held to its own figure above.
+        REQUIRE(added >= Instances * ofNothing);
+        CHECK(added - (Instances * ofNothing) <= held * shape.slack);
+        // Nothing much beyond the count is held on the way either.
+        CHECK(added + (std::size_t { 64 } << 10) >= peak);
+    }
+}
+
+TEST_CASE("ComponentMemory.instanceBytesCoverAHostsImports")
+{
+    // The records of what a host supplies: an instance of many functions and resource types.
+    constexpr auto Count = uint32_t { 200 };
+    constexpr auto Instances = 6;
+    using isoline::component::runtime::HostInstanceImport;
+    using isoline::component::runtime::HostResourceIdentity;
+    using isoline::component::runtime::HostResourceImport;
+    using isoline::component::runtime::ResolvedImports;
+    auto text = std::string { "(component (import \"i\" (instance" };
+    for (auto const index: std::views::iota(uint32_t { 0 }, Count))
+        text += std::format("\n(export \"f{}\" (func)) (export \"r{}\" (type (sub resource)))", index, index);
+    text += ")))";
+    auto harness = Harness { isoline::component::runtime::testing::componentOfText(text) };
+    auto const nothing =
+        isoline::component::runtime::testing::hostFunction([](isoline::component::runtime::ComponentStore&,
+                                                              isoline::component::canonical::Values const&,
+                                                              isoline::component::canonical::ValueBuilder&) {
+            return std::expected<void, isoline::api::HostFailure> {};
+        });
+    // New resource types each time, which the store keeps beside the earlier ones; what the host itself
+    // allocates for them is made before it is measured.
+    auto rounds = std::vector<ResolvedImports> {};
+    for ([[maybe_unused]] auto const round: std::views::iota(0, Instances + 1))
+    {
+        auto& imports = rounds.emplace_back();
+        auto instance = HostInstanceImport {};
+        for (auto const index: std::views::iota(uint32_t { 0 }, Count))
+        {
+            instance.exports.emplace_back(std::format("f{}", index),
+                                          static_cast<uint32_t>(imports.values.size()));
+            imports.values.emplace_back(nothing);
+            instance.exports.emplace_back(std::format("r{}", index),
+                                          static_cast<uint32_t>(imports.values.size()));
+            imports.values.emplace_back(HostResourceImport {
+                .identity =
+                    std::make_shared<HostResourceIdentity const>(HostResourceIdentity { .name = "r" }) });
+        }
+        imports.imports = { static_cast<uint32_t>(imports.values.size()) };
+        imports.values.emplace_back(std::move(instance));
+    }
+    auto const counted = [&] {
+        return harness.store->coreStore().used(isoline::api::Limit::InstanceBytes);
+    };
+    REQUIRE(harness.instantiate(rounds.front()).has_value());
+    auto const before = counted();
+    auto const scope = AllocationScope {};
+    for (auto const& imports: rounds | std::views::drop(1))
+        REQUIRE(harness.instantiate(imports).has_value());
+    auto const added = counted() - before;
+    auto const held = scope.retainedBytes();
+    CAPTURE(added, held, scope.peakBytes());
+    CHECK(added >= held);
+    CHECK(added <= 4 * held);
+}
+
 TEST_CASE("ComponentMemory.exponentialInstantiation")
 {
     // 40 levels, each instantiating the next twice: 2^39 instances if instantiated whole. The step cap
@@ -1349,4 +1567,78 @@ TEST_CASE("HostStreams.createOutOfHeapMakesNothing", "[host-memory]")
     }
     CHECK(made);
     CHECK(refusals > 0U);
+}
+
+namespace
+{
+/// A body that keeps its text while a job for a pool waits for a thread; a stop does not end it.
+struct MeasureOnPool
+{
+    core::async::IExecutor* pool; ///< Where the job runs.
+
+    [[nodiscard]] core::async::Task<uint32_t> operator()(std::string text) const
+    {
+        co_return co_await core::async::offload(
+            pool, pool, [text = std::move(text)] { return static_cast<uint32_t>(text.size()); });
+    }
+};
+} // namespace
+
+// A host call that is cancelled may run on, as a path operation does that waits for a thread, and its Task
+// keeps the arguments. They count against the store's live values meanwhile: starting and cancelling calls
+// ends at the budget.
+TEST_CASE("ComponentMemory.cancelledCallsHoldTheirArguments")
+{
+    constexpr auto TextBytes = std::size_t { 64 } << 10U;
+    constexpr auto Budget = uint64_t { 1 } << 20U;
+    constexpr auto Margin = std::size_t { 512 } << 10U;
+    constexpr auto Guest = std::string_view { R"((component
+      (import "host" (func $host async (param "x" string) (result u32)))
+      (export "host" (func $host))))" };
+    namespace componentApi = isoline::component::api;
+    isoline::fiber::testing::requireFiberBackends();
+    auto pool = core::async::testing::ManualExecutor {};
+    auto harness = componentApi::testing::ApiHarness {};
+    auto const component = harness.load(
+        isoline::component::runtime::testing::componentOfText(Guest),
+        componentApi::ComponentConfig { .features = isoline::component::runtime::testing::asyncOptions(
+                                                        isoline::api::ExecutionEngine::Reference)
+                                                        .features });
+    auto linker = componentApi::Linker { componentApi::ComponentConfig {} };
+    constexpr auto Names = std::to_array<std::string_view>({ "x" });
+    auto const spec = componentApi::typed::asyncFunctionType<uint32_t(std::string)>(linker, {}, Names);
+    REQUIRE(spec.has_value());
+    REQUIRE(linker
+                .defineAsyncFunction("host",
+                                     *spec,
+                                     componentApi::typed::makeTaskHostFunction<uint32_t(std::string)>(
+                                         MeasureOnPool { .pool = &pool }))
+                .has_value());
+    auto store = harness.store(ComponentLimits { .maxLiveValueBytes = Budget });
+    auto instance = store.instantiate(component, linker);
+    REQUIRE(instance.has_value());
+    auto const function = componentApi::testing::lookup(*instance, "host");
+    REQUIRE(function.has_value());
+
+    auto const scope = AllocationScope {};
+    auto started = std::size_t { 0 };
+    for ([[maybe_unused]] auto const round: std::views::iota(0, 200))
+    {
+        auto builder = instance->argumentsFor(*function);
+        REQUIRE(builder.has_value());
+        builder->string(std::string(TextBytes, 'x'));
+        auto const arguments = builder->finish();
+        if (!arguments)
+            break;
+        auto pending = store.callAsync(*function, *arguments);
+        if (!pending)
+            break;
+        ++started;
+        std::ignore = pending->cancel();
+    }
+    INFO(std::format("{} calls, {} bytes held", started, scope.peakBytes()));
+    CHECK(started > 1);
+    CHECK(started < Budget / TextBytes);
+    CHECK(scope.peakBytes() <= Budget + Margin);
+    CHECK(pool.drain() > 0);
 }

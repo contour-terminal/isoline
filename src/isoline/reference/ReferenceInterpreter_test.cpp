@@ -288,6 +288,33 @@ FuncAddr addHost(Store& store, FuncType type, F function)
 
 } // namespace
 
+TEST_CASE("ReferenceInterpreter.heapBytesBoundSaturates")
+{
+    // As the interpreter's does (Interpreter.heapBytesBoundSaturates).
+    using isoline::reference::HeapBoundInputs;
+    using isoline::reference::heapBytesBound;
+    constexpr auto Largest = std::numeric_limits<uint64_t>::max();
+    static constexpr auto Usual =
+        HeapBoundInputs { .maxStackValues = 1'000, .maxCallDepth = 1'000, .invocations = 2 };
+    constexpr auto With = [](uint64_t HeapBoundInputs::* input, uint64_t value) {
+        auto inputs = Usual;
+        inputs.*input = value;
+        return heapBytesBound(inputs);
+    };
+    STATIC_CHECK(With(&HeapBoundInputs::maxStackValues, Largest) == Largest);
+    STATIC_CHECK(With(&HeapBoundInputs::invocations, Largest) == Largest);
+    STATIC_CHECK(With(&HeapBoundInputs::maxCallDepth, Largest) == heapBytesBound(Usual));
+    STATIC_CHECK(
+        heapBytesBound({ .maxStackValues = Largest, .maxCallDepth = Largest, .invocations = Largest })
+        == Largest);
+    for (auto const input: { &HeapBoundInputs::maxStackValues, &HeapBoundInputs::invocations })
+        for (auto const shift: std::views::iota(1, 64))
+        {
+            CAPTURE(shift);
+            CHECK(With(input, uint64_t { 1 } << shift) >= With(input, uint64_t { 1 } << (shift - 1)));
+        }
+}
+
 TEST_CASE("ReferenceInterpreter.factorial")
 {
     auto builder = ModuleBuilder {};

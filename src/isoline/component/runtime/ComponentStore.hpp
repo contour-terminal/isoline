@@ -38,6 +38,7 @@
 #include <isoline/component/runtime/Forwarding.hpp>
 #include <isoline/component/runtime/HostCalls.hpp>
 #include <isoline/component/runtime/PassedValues.hpp>
+#include <isoline/component/runtime/RecordBytes.hpp>
 #include <isoline/component/runtime/Resources.hpp>
 #include <isoline/component/runtime/Scheduler.hpp>
 #include <isoline/component/runtime/Streams.hpp>
@@ -362,8 +363,11 @@ enum class InstantiationFailureKind : uint8_t
     /// The imports do not fit: before the first step nothing ran (detail: the import); later, a value an
     /// import supplied lacks what the component reads of it (an export, a resource type).
     ImportMismatch,
-    LimitExceeded,       ///< A component cap (detail: which).
-    CoreInstantiation,   ///< A core instantiation failed (detail: the core error).
+    LimitExceeded, ///< A component cap (detail: which).
+    /// A core instantiation failed, or the core store's limit on the bytes of instances
+    /// (StoreLimits::maxInstanceBytes) has no room for what the component instance keeps (detail: the core
+    /// error).
+    CoreInstantiation,
     CoreDefinition,      ///< A lowered function or built-in could not be added (detail: the core error).
     Trap,                ///< A trap: a start function's lowered import, a built-in, a resource type cap.
     HostFailure,         ///< A host function a start function called failed.
@@ -466,6 +470,23 @@ class StoreCompletions final: public IHostCompletions
 /// @throws std::bad_alloc When the host has no memory for the probe, on first use.
 [[nodiscard]] fiber::IFiberStackAllocator& systemFiberStacks();
 
+/// How a store of @p engine under @p limits sizes its fibers (D4): how far invocations nest on each, and the
+/// part of its stack the host takes, fitted to the reserve, or raised to hold the nesting in Deterministic
+/// mode (isoline::runtime::fittedNesting()).
+/// @param engine The engine's configuration.
+/// @param limits The store's limits.
+/// @return The nesting and the host part.
+[[nodiscard]] isoline::runtime::FittedNesting fiberNestingOf(isoline::api::EngineConfig const& engine,
+                                                             ComponentLimits const& limits) noexcept;
+
+/// The stack each fiber of a store of @p engine under @p limits is given: the engine's guest part (compiled
+/// code's native stack; the interpreters keep guest frames on the heap) and the host part.
+/// @param engine The engine's configuration.
+/// @param limits The store's limits.
+/// @return The bytes.
+[[nodiscard]] uint64_t fiberStackBytesOf(isoline::api::EngineConfig const& engine,
+                                         ComponentLimits const& limits) noexcept;
+
 /// What a ComponentStore is made with besides its engine and its allocator: all of it fixed at construction.
 namespace testing
 {
@@ -551,6 +572,11 @@ class ComponentStore final: public IBuiltinHost, private isoline::api::IDebugger
     /// Locks the store down, unwinds every thread it holds and releases the records they leave, as a
     /// lockdown does (releaseRecords()), then lets go of the rest (D13).
     ~ComponentStore() override;
+
+    /// The most host bytes the lists of a store's records take, its core store's among them, beyond the most
+    /// records they had at once: the same for every store, whatever it holds.
+    /// @return The bytes.
+    [[nodiscard]] static uint64_t listSlackBytesBound() noexcept;
 
     /// The core store every core instance lives in.
     [[nodiscard]] isoline::api::Store& coreStore() noexcept { return *_store; }
@@ -806,6 +832,9 @@ class ComponentStore final: public IBuiltinHost, private isoline::api::IDebugger
         ResolvedValue const& value, std::span<SlotValue const> converted);
     [[nodiscard]] std::expected<ResourceTypeIndex, InstantiationFailure> hostResourceType(
         HostResourceImport const& resource);
+    /// Counts @p records against StoreLimits::maxInstanceBytes of the core store, before they are made.
+    /// @return Nothing; or CoreInstantiation with LimitExceeded{Limit::InstanceBytes}, nothing counted.
+    [[nodiscard]] std::expected<void, InstantiationFailure> chargeRecords(ComponentRecords const& records);
     [[nodiscard]] ComponentCode const& keep(ComponentCode const& code);
     /// The name the outermost instance that exports @p function has for it, for guestThreads(). O(exports).
     /// @return It; empty where none does, and for null.

@@ -21,6 +21,7 @@
 
 #include <isoline/component/api/Bindings.hpp>
 #include <isoline/component/api/ComponentStore.hpp>
+#include <isoline/wasi/Pump.hpp>
 #include <isoline/wasi/filesystem/ErrorMapping.hpp>
 #include <isoline/wasi/filesystem/HostDescriptor.hpp>
 #include <isoline/wasi/testing/FilesystemGuest.hpp>
@@ -29,6 +30,7 @@
 
 using namespace isoline::wasi;
 using isoline::wasi::testing::FilesystemGuest;
+using isoline::wasi::testing::fsFutureError;
 using isoline::wasi::testing::GuestRig;
 using isoline::wasi::testing::WasiFixture;
 namespace api = isoline::component::api;
@@ -437,6 +439,49 @@ TEST_CASE("Paths.mutationsAndStats")
           == caseOf("no-entry"));
 }
 
+// A path longer than any system takes is refused before it waits for a thread, by every function that takes
+// one.
+TEST_CASE("Paths.longerThanAnySystemTakesIsNameTooLong")
+{
+    constexpr auto LongestPath = std::size_t { 3 } * 32'767;
+    auto world = World {};
+    auto root = world.own(world.root());
+    auto& directory = world.host(root);
+    auto const path = std::string(LongestPath + 1, 'p');
+    auto const none = flags<types::PathFlags>(0);
+    auto const now = types::NewTimestamp { std::in_place_index<1> };
+    auto const call = [&world] {
+        return world.call();
+    };
+    auto const cases = std::to_array<std::pair<std::string_view, std::size_t>>({
+        { "create-directory-at", errorCaseOf(world.drive(directory.createDirectoryAt(call(), path))) },
+        { "stat-at", errorCaseOf(world.drive(directory.statAt(call(), none, path))) },
+        { "set-times-at", errorCaseOf(world.drive(directory.setTimesAt(call(), none, path, now, now))) },
+        { "link-at, old",
+          errorCaseOf(world.drive(directory.linkAt(call(), none, path, root.borrow(), "n"))) },
+        { "link-at, new",
+          errorCaseOf(world.drive(directory.linkAt(call(), none, "o", root.borrow(), path))) },
+        { "open-at",
+          errorCaseOf(world.drive(directory.openAt(
+              call(), none, path, flags<types::OpenFlags>(0), flags<types::DescriptorFlags>(0)))) },
+        { "readlink-at", errorCaseOf(world.drive(directory.readlinkAt(call(), path))) },
+        { "remove-directory-at", errorCaseOf(world.drive(directory.removeDirectoryAt(call(), path))) },
+        { "rename-at, old", errorCaseOf(world.drive(directory.renameAt(call(), path, root.borrow(), "n"))) },
+        { "rename-at, new", errorCaseOf(world.drive(directory.renameAt(call(), "o", root.borrow(), path))) },
+        { "symlink-at, old", errorCaseOf(world.drive(directory.symlinkAt(call(), path, "n"))) },
+        { "symlink-at, new", errorCaseOf(world.drive(directory.symlinkAt(call(), "o", path))) },
+        { "unlink-file-at", errorCaseOf(world.drive(directory.unlinkFileAt(call(), path))) },
+        { "metadata-hash-at", errorCaseOf(world.drive(directory.metadataHashAt(call(), none, path))) },
+    });
+    for (auto const& [name, error]: cases)
+    {
+        INFO(name);
+        CHECK(error == caseOf("name-too-long"));
+    }
+    // One byte less is the system's to judge.
+    CHECK(errorCaseOf(world.drive(directory.statAt(call(), none, path.substr(1)))) == caseOf("no-entry"));
+}
+
 TEST_CASE("Paths.foreignStoreDescriptorTraps")
 {
     // A handle of another store names no object here: the binding fails the call NoObject before the host
@@ -537,6 +582,24 @@ TEST_CASE("Directories.guestDropsStream")
     // The listing's coroutine let go of the descriptor and the directory stream; the future resolved.
     CHECK(listing.watch.expired());
     CHECK(listing.call("future") == 0);
+}
+
+// Where the store's streams have no more room, a listing takes one entry at a time, and every one; where
+// there is none for the listing, it fails.
+TEST_CASE("Directories.heldToTheStreamBudget")
+{
+    auto listing = Listing { 50, WasiLimits { .maxStreamHostBytes = PumpHeldBytes } };
+    std::ignore = listing.call("dir-open");
+    CHECK(listing.call("dir-count", { 64 }) == 50);
+    CHECK(listing.call("dir-most") == 1);
+    CHECK(listing.call("future") == 0);
+    CHECK(listing.rig.context().streamBytes()->held() == 0);
+
+    auto refused = Listing { 50, WasiLimits { .maxStreamHostBytes = PumpHeldBytes - 1 } };
+    std::ignore = refused.call("dir-open");
+    CHECK(refused.call("dir-count", { 64 }) == 0);
+    CHECK(refused.call("future")
+          == fsFutureError(static_cast<uint32_t>(filesystem::caseIndexOf("insufficient-memory"))));
 }
 
 TEST_CASE("Directories.zeroLengthReadTakesNothing")

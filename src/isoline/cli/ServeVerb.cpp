@@ -33,6 +33,7 @@
 #include <isoline/cli/VerbSupport.hpp>
 #include <isoline/cli/Verbs.hpp>
 #include <isoline/component/Limits.hpp>
+#include <isoline/component/api/Bindings.hpp>
 #include <isoline/component/api/Component.hpp>
 #include <isoline/component/api/ComponentStore.hpp>
 #include <isoline/component/api/Linker.hpp>
@@ -133,6 +134,17 @@ namespace
                                              .instance = std::move(*instance) };
     }
 
+    /// Makes one store, to see that it can be made, and drops it.
+    /// @param parts What it is made of.
+    /// @return What its instances took (api::Limit::InstanceBytes), which every request's will.
+    [[nodiscard]] core::async::Task<std::expected<uint64_t, Failure>> instanceBytesOf(StoreParts parts)
+    {
+        auto const made = co_await makeStore(parts, {});
+        if (!made)
+            co_return std::unexpected { made.error() };
+        co_return made->store->used(api::Limit::InstanceBytes);
+    }
+
     /// What every request's lease reaches: the watchdog and its clock, and the request deadline.
     struct LeaseParts
     {
@@ -205,6 +217,24 @@ namespace
         uint64_t _turnTicket = 0; ///< The ticket the turn in progress began with.
     };
 
+    /// Has @p slot's admission count what @p store's WASI context leaves behind: the chunks of its streams,
+    /// its queued output and its wasi:http objects, which what moves them keeps past the store; and the
+    /// arguments of the host calls that still run.
+    void leaveCounted(AdmissionSlot& slot, componentApi::ComponentStore& store)
+    {
+        auto call = componentApi::HostComponentContext { store };
+        auto const& context = componentApi::typed::HostCall { call }.state<wasi::WasiContext>();
+        for (auto const& budget: { context.streamBytes(), context.outputBytes(), context.httpBytes() })
+            slot.leaves([held = std::weak_ptr<wasi::HostByteBudget const> { budget }] {
+                auto const left = held.lock();
+                return left == nullptr ? uint64_t { 0 } : uint64_t { left->held() };
+            });
+        slot.leaves([values = store.liveValues()] {
+            auto const left = values.lock();
+            return left == nullptr ? uint64_t { 0 } : left->live();
+        });
+    }
+
     /// A store per request (D9), each admitted first (503 when there is no room) and leased (Task 16). The
     /// admission slot is what a request's life is counted by: held from before its store is made until after
     /// it is gone, so none is left once the admission has neither slots held nor requests queued.
@@ -229,6 +259,7 @@ namespace
             auto const slot = std::make_shared<AdmissionSlot>(std::move(*admitted));
             // The watchdog interrupts a store made past the drain's end at once.
             auto makeLease = MakeLease { [leases = _leases, slot](componentApi::ComponentStore& store) {
+                leaveCounted(*slot, store);
                 return std::make_shared<ServeLease>(leases, slot, store.interrupter());
             } };
             auto made = co_await makeStore(_parts, std::move(makeLease));
@@ -284,13 +315,12 @@ namespace
                                     .recorder = native.recorder };
     }
 
-    /// The admission bounds the command line asks for, over stores of @p perStoreBytes each, waiting at most
-    /// the head timeout.
+    /// The admission bounds the command line asks for, waiting at most the head timeout, over stores of a
+    /// size not known yet (forStoresOf()).
     [[nodiscard]] std::expected<AdmissionBounds, std::string> admissionBoundsFrom(
-        VerbArguments const& arguments, uint64_t perStoreBytes)
+        VerbArguments const& arguments)
     {
-        auto bounds = AdmissionBounds { .perStoreBytes = perStoreBytes,
-                                        .maxWait = core::http::HttpServerOptions {}.headTimeout };
+        auto bounds = AdmissionBounds { .maxWait = core::http::HttpServerOptions {}.headTimeout };
         for (auto const& [option, field]:
              { std::pair { VerbOption::MaxConcurrentRequests, &bounds.maxConcurrent },
                std::pair { VerbOption::MaxQueuedRequests, &bounds.maxQueued } })
@@ -306,9 +336,19 @@ namespace
         if (!budget)
             return std::unexpected { std::format("--memory-budget {}", budget.error()) };
         bounds.memoryBudget = *budget;
+        return bounds;
+    }
+
+    /// @p bounds over stores of @p perStoreBytes each, of which the budget must hold one.
+    [[nodiscard]] std::expected<AdmissionBounds, std::string> forStoresOf(AdmissionBounds bounds,
+                                                                          uint64_t perStoreBytes)
+    {
         if (bounds.memoryBudget < perStoreBytes)
             return std::unexpected { std::format(
-                "--memory-budget {}: below one request's worst case, {} bytes", *budget, perStoreBytes) };
+                "--memory-budget {}: below one request's worst case, {} bytes",
+                bounds.memoryBudget,
+                perStoreBytes) };
+        bounds.perStoreBytes = perStoreBytes;
         return bounds;
     }
 
@@ -381,20 +421,25 @@ namespace
             co_return fail(
                 Refusal::NotAService,
                 std::format("{}: error: not a wasi:http/service component: it is a core module", input));
-        auto const choice =
-            engineConfigFrom(arguments, context.features, context.limits, context.environment);
-        if (!choice)
-            co_return std::unexpected { choice.error() };
-        // Every request's store under serve's own limits (ServeLimitRows, Task 16).
-        auto engineConfig = choice->config;
+        // Every request's store under serve's own limits (ServeLimitRows, Task 16), which the engine is
+        // chosen for: its native stack covers them in the deterministic mode.
         auto componentLimits =
             component::ComponentLimits { .maxComponentBytes = context.limits.maxModuleBytes };
-        applyServeLimits(componentLimits, engineConfig);
-        auto const limits = wasi::WasiLimits {};
-        auto const perStoreBytes = worstCaseStoreBytes(componentLimits, engineConfig, limits);
-        auto const bounds = admissionBoundsFrom(arguments, perStoreBytes);
-        if (!bounds)
-            co_return fail(Refusal::CommandLine, std::format("{}: error: {}", input, bounds.error()));
+        auto storeLimits = runtime::StoreLimits {};
+        auto limits = wasi::WasiLimits {};
+        applyServeLimits(componentLimits, storeLimits, limits);
+        auto const choice =
+            engineConfigFrom(arguments, context.features, context.limits, context.environment, storeLimits);
+        if (!choice)
+            co_return std::unexpected { choice.error() };
+        auto const& engineConfig = choice->config;
+        // A budget no component fits is refused before the component is loaded: the least any store may take.
+        auto const asked = admissionBoundsFrom(arguments).and_then([&](AdmissionBounds const& bounds) {
+            return forStoresOf(bounds,
+                               worstCaseStoreBytes(componentLimits, engineConfig, limits, GuestUse {}));
+        });
+        if (!asked)
+            co_return fail(Refusal::CommandLine, std::format("{}: error: {}", input, asked.error()));
         auto const engine = api::Engine { engineConfig };
         auto const config = componentApi::ComponentConfig { .features = admittedComponentFeatures(),
                                                             .limits = componentLimits };
@@ -408,6 +453,13 @@ namespace
                            std::format("{}: error: not a wasi:http/service component: it exports no {}",
                                        input,
                                        ServiceInterface));
+        // Only now: a component pays for the GC heap and exceptions only where its modules can use them.
+        auto use = guestUseOf(component->coreModules());
+        auto const boundsFor = [&](GuestUse const& guest) {
+            return forStoresOf(*asked, worstCaseStoreBytes(componentLimits, engineConfig, limits, guest));
+        };
+        if (auto const fits = boundsFor(use); !fits)
+            co_return fail(Refusal::CommandLine, std::format("{}: error: {}", input, fits.error()));
 
         auto keyDirectory = co_await openToolKeyDirectory(context.environment);
         if (!keyDirectory)
@@ -462,9 +514,15 @@ namespace
                                         .limits = &limits,
                                         .guard = &guard,
                                         .keyDirectory = &*keyDirectory };
-        // One store before listening: a refused grant or an import this build lacks ends the serve here.
-        if (auto probe = co_await makeStore(parts, {}); !probe)
-            co_return std::unexpected { std::move(probe.error()) };
+        // One store before listening: a refused grant, an import this build lacks or instances that take more
+        // than a request may (ServeLimit::MaxInstanceBytes) end the serve here.
+        auto const instanceBytes = co_await instanceBytesOf(parts);
+        if (!instanceBytes)
+            co_return std::unexpected { instanceBytes.error() };
+        use.instanceBytes = *instanceBytes;
+        auto const bounds = boundsFor(use);
+        if (!bounds)
+            co_return fail(Refusal::CommandLine, std::format("{}: error: {}", input, bounds.error()));
 
         auto listener = core::net::listen(*loop, listenAddress->host, listenAddress->port);
         if (!listener)
@@ -478,7 +536,7 @@ namespace
 
         context.diagnostics << std::format(
             "isoline: each request's store may take {} bytes; {} at once\n",
-            perStoreBytes,
+            bounds->perStoreBytes,
             std::min(bounds->maxConcurrent, ServeAdmission { *loop, *bounds }.slots()))
                             << std::flush;
 

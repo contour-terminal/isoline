@@ -539,6 +539,7 @@ target_sources(isoline_core
         runtime/ExecutionContext.cpp
         runtime/HostFunction.cpp
         runtime/HostRoots.cpp
+        runtime/InstanceBytes.cpp
         runtime/Instantiate.cpp
         runtime/LinearMemory.cpp
         runtime/MemoryLayout.cpp
@@ -610,6 +611,7 @@ target_sources(isoline_core
             runtime/HostRoots.hpp
             runtime/StoredValues.hpp
             runtime/HostFunction.hpp
+            runtime/InstanceBytes.hpp
             runtime/Instantiate.hpp
             runtime/Interrupt.hpp
             runtime/DebugHook.hpp
@@ -617,6 +619,9 @@ target_sources(isoline_core
             runtime/InterruptWake.hpp
             runtime/Limits.hpp
             runtime/LinearMemory.hpp
+            runtime/ListBlocks.hpp
+            runtime/ListCapacity.hpp
+            runtime/SaturatedArithmetic.hpp
             runtime/MemoryLayout.hpp
             runtime/MemoryView.hpp
             runtime/GcHeapView.hpp

@@ -464,6 +464,7 @@ inline constexpr auto CWasiLimitRows = std::to_array<CWasiLimitRow>({
         .get = [](isoline_wasi_options_t const& options) noexcept -> uint64_t {
             return options.blockingThreads;
         } },
+    wasiLimitRow<&wasi::WasiLimits::maxStreamHostBytes>(ISOLINE_WASI_LIMIT_STREAM_HOST_BYTES),
 });
 
 /// Converts to any member's type: what counts an aggregate's members (aggregateMembers()).
@@ -484,7 +485,7 @@ template <typename T, typename... Members>
 }
 
 /// The WasiLimits members the rows cover, one each: a member added without a row breaks the check below.
-inline constexpr auto WasiLimitMembers = std::size_t { 14 };
+inline constexpr auto WasiLimitMembers = std::size_t { 15 };
 static_assert(aggregateMembers<wasi::WasiLimits>() == WasiLimitMembers,
               "WasiLimits gained or lost a member: CWasiLimitRows needs a row for each");
 

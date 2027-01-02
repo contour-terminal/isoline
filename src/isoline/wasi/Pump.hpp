@@ -3,12 +3,18 @@
 // The byte pumps between a WASI host's sources and sinks and a guest's streams (P14a Task 13, D7): a stream
 // the guest reads is a P12 IStreamProducer over a coroutine spawned on the event loop, which reads one chunk
 // from its source whenever the guest asks for bytes and none are ready (the demand signal is a
-// core::async::AsyncQueue); a stream the guest writes is an IStreamConsumer whose chunks a coroutine writes
+// SlotQueue); a stream the guest writes is an IStreamConsumer whose chunks a coroutine writes
 // through to its sink, one at a time, before the guest's write completes. Each comes with a future the pump
 // resolves when it ends. A pump holds shares of its source or sink, never a host object or a raw pointer into
 // one, so the guest may drop the handle a stream came from while the stream lives.
+//
+// What a pump holds is counted against its store's WasiContext::streamBytes() for as long as it is held, also
+// once the guest dropped the stream or the store is gone: PumpHeldBytes for the pump until its coroutine
+// ended, and each chunk from before it is copied or read until it is written or taken. A chunk is as large as
+// half the budget has room for; where it has none, the chunk is a small one that the pump's own share pays
+// for. So a pump never waits for another stream's bytes, which might wait for a peer, or for the guest
+// itself.
 
-#include <core/async/AsyncQueue.hpp>
 #include <core/async/Task.hpp>
 #include <core/net/EventLoop.hpp>
 
@@ -27,6 +33,8 @@
 #include <vector>
 
 #include <isoline/component/api/HostStreams.hpp>
+#include <isoline/wasi/HostBytes.hpp>
+#include <isoline/wasi/SlotQueue.hpp>
 
 namespace isoline::wasi
 {
@@ -43,6 +51,82 @@ struct ByteChunk
 {
     std::vector<std::byte> bytes;  ///< What was read; at most what was asked for.
     ChunkEnd end = ChunkEnd::More; ///< Whether the input ended.
+};
+
+/// The bytes of a chunk a pump may always have, out of what it counts for.
+inline constexpr auto ReservedChunkBytes = std::size_t { 512 };
+
+/// What a pump counts for while it runs: its coroutines, its state, the guest's ends and what they all
+/// allocate while they wait, and two chunks of ReservedChunkBytes, since one may still be written while the
+/// guest writes the next. It holds with every standard library: a wait on a SlotQueue takes some 450 bytes,
+/// and 576 more with libstdc++. WasiMemory.waitingPumpsHoldWhatTheyCount measures it.
+inline constexpr auto PumpHeldBytes = std::size_t { 3072 } + (2 * ReservedChunkBytes);
+
+/// What a pump counts for, shared with the chunks it has no other room for; given back with the last share.
+using PumpReserve = std::shared_ptr<HostBytesCharge const>;
+
+/// The reserve of a pump to be started.
+/// @param budget The store's WasiContext::streamBytes(); null counts nothing.
+/// @param held What it counts for.
+/// @return It; null when the budget has no room for a pump.
+[[nodiscard]] inline PumpReserve reservePump(std::shared_ptr<HostByteBudget> budget,
+                                             std::size_t held = PumpHeldBytes)
+{
+    auto reserve = std::make_shared<HostBytesCharge>(std::move(budget));
+    if (reserve->resize(held) == BudgetAnswer::Refused)
+        return nullptr;
+    return reserve;
+}
+
+/// The room for one chunk, counted.
+struct ChunkRoom
+{
+    std::size_t bytes = 0;  ///< The most the chunk may have; not 0 unless none was wanted.
+    HostBytesCharge charge; ///< What it counts for.
+    PumpReserve reserve {}; ///< The pump's reserve, when that pays for it instead.
+};
+
+/// Takes room for a chunk of at most @p wanted bytes: what the budget of @p reserve has left below half its
+/// cap, or ReservedChunkBytes on the reserve where that is more. The other half is for the reserves of pumps
+/// to come: chunks nobody takes make the chunks of others smaller, and never keep a stream from being made.
+[[nodiscard]] inline ChunkRoom roomForChunk(PumpReserve const& reserve, std::size_t wanted)
+{
+    auto charge = HostBytesCharge { reserve->budget() };
+    auto const taken = charge.growInLowerHalf(wanted);
+    auto const least = std::min(wanted, ReservedChunkBytes);
+    if (taken >= least)
+        return ChunkRoom { .bytes = taken, .charge = std::move(charge) };
+    charge.clear();
+    return ChunkRoom { .bytes = least, .charge = std::move(charge), .reserve = reserve };
+}
+
+/// A chunk's bytes and what they count for: whoever holds the bytes holds both.
+struct HeldBytes
+{
+    std::vector<std::byte> bytes; ///< The bytes.
+    HostBytesCharge charge {};    ///< What they count for.
+    PumpReserve reserve {};       ///< The pump's reserve, when that pays for them instead.
+};
+
+/// @p bytes, which were copied or read into @p room, counted for what they allocate.
+[[nodiscard]] inline HeldBytes heldIn(ChunkRoom room, std::vector<std::byte> bytes)
+{
+    // A read may have asked for a whole chunk's memory and got one byte.
+    bytes.shrink_to_fit();
+    std::ignore = room.charge.resize(std::min(bytes.capacity(), room.charge.bytes()));
+    return HeldBytes { .bytes = std::move(bytes),
+                       .charge = std::move(room.charge),
+                       .reserve = std::move(room.reserve) };
+}
+
+/// What a pump's bytes count against, and what its stream ends with when they cannot.
+/// @tparam Error The WIT error of the pump's future.
+template <typename Error>
+struct PumpBudget
+{
+    std::shared_ptr<HostByteBudget> bytes; ///< The store's WasiContext::streamBytes(); null counts nothing.
+    Error refused;                         ///< The error when it has no room for one more pump.
+    std::size_t held = PumpHeldBytes;      ///< What the pump counts for.
 };
 
 /// What a pump to a guest reads from (a file at advancing offsets, standard input).
@@ -83,10 +167,10 @@ class IByteSink
   public:
     virtual ~IByteSink() = default;
 
-    /// Writes @p bytes through (no buffering past the call).
+    /// Writes @p chunk through (no buffering past the call, but by a sink that keeps the chunk's charge with
+    /// its bytes).
     /// @return How many were written; or why not, which ends the pump.
-    [[nodiscard]] virtual core::async::Task<std::expected<std::size_t, Error>> write(
-        std::vector<std::byte> bytes) = 0;
+    [[nodiscard]] virtual core::async::Task<std::expected<std::size_t, Error>> write(HeldBytes chunk) = 0;
 
     /// The guest closed its stream: nothing more is written.
     /// @return Nothing; or why not, which the pump's future carries.
@@ -211,21 +295,18 @@ namespace detail
     struct ToGuestState
     {
         /// @param loop The loop the coroutine runs on, the demand queue's executor.
-        explicit ToGuestState(core::net::EventLoop& eventLoop):
-            loop { &eventLoop }, demand { eventLoop, core::async::AsyncQueueOptions { .capacity = 1 } }
-        {
-        }
+        explicit ToGuestState(core::net::EventLoop& eventLoop): loop { &eventLoop }, demand { eventLoop } {}
 
         core::net::EventLoop* loop; ///< Where the coroutine runs.
 
         std::mutex mutex;                                 ///< Guards everything below but the queue.
-        std::vector<std::byte> ready;                     ///< Read, not yet taken by the guest.
+        HeldBytes ready;                                  ///< Read, not yet taken by the guest.
         PumpPhase phase = PumpPhase::Running;             ///< Where the pump is.
         std::optional<Error> error;                       ///< Why it failed.
         std::optional<component::api::Waker> streamWaker; ///< The guest's read waiting for bytes.
         std::optional<component::api::Waker> futureWaker; ///< The guest's read of the future.
         SourceRead read = SourceRead::Idle;               ///< Whether a read of the source is wanted or runs.
-        core::async::AsyncQueue<uint8_t> demand;          ///< A read is wanted; closed when abandoned.
+        SlotQueue<uint8_t> demand;                        ///< A read is wanted; closed when abandoned.
         std::weak_ptr<IByteSource<Error>> source;         ///< What the coroutine reads, while it does.
     };
 
@@ -251,6 +332,8 @@ namespace detail
             auto const lock = std::scoped_lock { _state->mutex };
             if (_state->phase == PumpPhase::Running)
                 _state->phase = PumpPhase::Abandoned;
+            else
+                _state->ready = {}; // No coroutine is left to give them back, and the future may stay.
             _state->streamWaker.reset();
             _state->demand.close();
             if (auto const& waker = _state->futureWaker)
@@ -271,13 +354,15 @@ namespace detail
                 _state->streamWaker.reset();
                 return component::api::Progress::Cancelled;
             }
-            if (!_state->ready.empty())
+            if (auto& ready = _state->ready.bytes; !ready.empty())
             {
                 if (destination.remaining() == 0)
                     return component::api::Progress::Completed;
-                auto const written = writeBytes(destination, _state->ready);
-                _state->ready.erase(_state->ready.begin(),
-                                    _state->ready.begin() + static_cast<std::ptrdiff_t>(written));
+                auto const written = writeBytes(destination, ready);
+                if (written == ready.size())
+                    _state->ready = {};
+                else
+                    ready.erase(ready.begin(), ready.begin() + static_cast<std::ptrdiff_t>(written));
                 return component::api::Progress::Completed;
             }
             if (_state->phase != PumpPhase::Running)
@@ -286,7 +371,7 @@ namespace detail
             if (_state->read == SourceRead::Idle)
             {
                 _state->read = SourceRead::Wanted;
-                std::ignore = _state->demand.push(uint8_t { 1 });
+                _state->demand.push(uint8_t { 1 });
             }
             return component::api::Progress::Pending;
         }
@@ -315,10 +400,12 @@ namespace detail
     };
 
     /// The coroutine of a pump to a guest: one read of @p source per demand, until the input ends, a read
-    /// fails, or the guest drops the stream (then the bytes it never took go back to @p source).
+    /// fails, or the guest drops the stream (then the bytes it never took go back to @p source). It holds
+    /// @p reserve until it ends.
     template <typename Error>
     [[nodiscard]] core::async::Task<void> runToGuest(std::shared_ptr<ToGuestState<Error>> state,
                                                      std::shared_ptr<IByteSource<Error>> source,
+                                                     PumpReserve reserve,
                                                      std::size_t maxChunk)
     {
         while (true)
@@ -333,11 +420,13 @@ namespace detail
                 if (state->phase == PumpPhase::Abandoned)
                     break; // uncovered(demand-after-drop)
             }
-            auto chunk = co_await source->read(maxChunk);
+            auto room = roomForChunk(reserve, maxChunk);
+            auto chunk = co_await source->read(room.bytes);
             auto const lock = std::scoped_lock { state->mutex };
             state->read = SourceRead::Idle;
-            if (chunk)
-                state->ready.insert(state->ready.end(), chunk->bytes.begin(), chunk->bytes.end());
+            // Nothing was ready when the guest asked, and only this coroutine adds to it.
+            if (chunk && !chunk->bytes.empty())
+                state->ready = heldIn(std::move(room), std::move(chunk->bytes));
             if (state->phase == PumpPhase::Abandoned)
                 break;
             if (!chunk)
@@ -356,13 +445,13 @@ namespace detail
                 co_return;
             }
         }
-        auto leftover = std::vector<std::byte> {};
+        auto leftover = HeldBytes {};
         {
             auto const lock = std::scoped_lock { state->mutex };
             leftover = std::exchange(state->ready, {});
         }
-        if (!leftover.empty())
-            source->unread(std::move(leftover));
+        if (!leftover.bytes.empty())
+            source->unread(std::move(leftover.bytes));
     }
 
     /// What a pump from a guest shares between the guest's stream (the store's thread) and its coroutine.
@@ -370,10 +459,7 @@ namespace detail
     struct FromGuestState
     {
         /// @param loop The loop the coroutine runs on, the chunk queue's executor.
-        explicit FromGuestState(core::net::EventLoop& loop):
-            chunks { loop, core::async::AsyncQueueOptions { .capacity = 2 } }
-        {
-        }
+        explicit FromGuestState(core::net::EventLoop& loop): chunks { loop } {}
 
         std::mutex mutex;                                 ///< Guards everything below but the queue.
         PumpPhase phase = PumpPhase::Running;             ///< Where the pump is.
@@ -381,7 +467,7 @@ namespace detail
         std::optional<component::api::Waker> streamWaker; ///< The guest's write waiting for its chunk.
         std::optional<component::api::Waker> futureWaker; ///< The guest's read of the future.
         ChunkWrite chunk = ChunkWrite::None; ///< The chunk the guest wrote last, as the sink writes it.
-        core::async::AsyncQueue<std::vector<std::byte>> chunks; ///< Chunks to write; an empty one ends.
+        SlotQueue<HeldBytes, 2> chunks;      ///< Chunks to write; an empty one ends.
     };
 
     /// The guest's stream of a pump from it.
@@ -389,8 +475,13 @@ namespace detail
     class FromGuestConsumer final: public component::api::IStreamConsumer<uint8_t>
     {
       public:
-        FromGuestConsumer(std::shared_ptr<FromGuestState<Error>> state, std::size_t maxChunk) noexcept:
-            _state { std::move(state) }, _maxChunk { maxChunk }
+        /// @param state What it shares with the coroutine.
+        /// @param reserve The pump's.
+        /// @param maxChunk The most bytes of one chunk.
+        FromGuestConsumer(std::shared_ptr<FromGuestState<Error>> state,
+                          PumpReserve reserve,
+                          std::size_t maxChunk) noexcept:
+            _state { std::move(state) }, _reserve { std::move(reserve) }, _maxChunk { maxChunk }
         {
         }
         FromGuestConsumer(FromGuestConsumer const&) = delete;
@@ -404,7 +495,7 @@ namespace detail
         {
             auto const lock = std::scoped_lock { _state->mutex };
             _state->streamWaker.reset();
-            std::ignore = _state->chunks.push(std::vector<std::byte> {});
+            _state->chunks.push(HeldBytes {});
         }
 
         [[nodiscard]] std::expected<component::api::Progress, isoline::runtime::HostFailure> consume(
@@ -422,7 +513,6 @@ namespace detail
                 case ChunkWrite::None:
                 case ChunkWrite::WrittenUnheard: break;
                 case ChunkWrite::Written: return component::api::Progress::Completed;
-                // uncovered-begin(chunk-in-flight-reread)
                 case ChunkWrite::Writing:
                 case ChunkWrite::WritingUnheard:
                     if (finish == component::api::Finish::Yes)
@@ -431,6 +521,7 @@ namespace detail
                         _state->streamWaker.reset();
                         return component::api::Progress::Cancelled;
                     }
+                    // uncovered-begin(chunk-in-flight-reread)
                     _state->chunk = chunk;
                     _state->streamWaker = waker;
                     return component::api::Progress::Pending;
@@ -440,29 +531,31 @@ namespace detail
                 return component::api::Progress::Cancelled; // uncovered(cancel-after-chunk)
             if (source.remaining() == 0)
                 return component::api::Progress::Completed;
-            auto bytes = readBytes(
-                source, static_cast<uint32_t>(std::min<std::size_t>(_maxChunk, source.remaining())));
+            auto room = roomForChunk(_reserve, std::min<std::size_t>(_maxChunk, source.remaining()));
+            auto bytes = readBytes(source, static_cast<uint32_t>(room.bytes));
             _state->chunk = ChunkWrite::Writing;
             _state->streamWaker = waker;
-            std::ignore = _state->chunks.push(std::move(bytes));
+            _state->chunks.push(heldIn(std::move(room), std::move(bytes)));
             return component::api::Progress::Pending;
         }
 
       private:
         std::shared_ptr<FromGuestState<Error>> _state;
+        PumpReserve _reserve;
         std::size_t _maxChunk;
     };
 
     /// The coroutine of a pump from a guest: writes each chunk through to @p sink, then finishes it once the
-    /// guest closed its stream; a failure of either ends the pump.
+    /// guest closed its stream; a failure of either ends the pump. It holds its reserve until it ends.
     template <typename Error>
     [[nodiscard]] core::async::Task<void> runFromGuest(std::shared_ptr<FromGuestState<Error>> state,
-                                                       std::shared_ptr<IByteSink<Error>> sink)
+                                                       std::shared_ptr<IByteSink<Error>> sink,
+                                                       PumpReserve /*reserve*/)
     {
         while (true)
         {
             auto chunk = co_await state->chunks.pop();
-            if (!chunk || chunk->empty())
+            if (!chunk || chunk->bytes.empty())
                 break;
             auto const written = co_await sink->write(std::move(*chunk));
             auto const lock = std::scoped_lock { state->mutex };
@@ -535,14 +628,19 @@ template <typename Error>
 /// asks for bytes and none are ready, until the source ends, fails, or the guest drops the stream; the
 /// future resolves then (ok, or the source's error). The coroutine runs on @p loop and holds @p source's
 /// share; the host's objects it holds none of (D7). Called on the store's thread, from a host function.
-/// @return The stream and the future, for the guest; or the store's refusal, nothing started.
+/// @return The stream and the future, for the guest, ended and failed with PumpBudget::refused when
+///         @p budget has no room for a pump; or the store's refusal. Nothing is started for either.
 template <typename Error>
 [[nodiscard]] std::expected<GuestReadable<Error>, component::api::ComponentCallError> pumpToGuest(
     component::api::ComponentStore& store,
     core::net::EventLoop& loop,
     std::shared_ptr<IByteSource<Error>> source,
-    std::size_t maxChunk)
+    std::size_t maxChunk,
+    PumpBudget<Error> budget)
 {
+    auto reserve = reservePump(std::move(budget.bytes), budget.held);
+    if (reserve == nullptr)
+        return failedToGuest<Error>(store, loop, std::move(budget.refused));
     auto state = std::make_shared<detail::ToGuestState<Error>>(loop);
     state->source = source;
     auto stream = component::api::HostStream<uint8_t>::create(
@@ -554,7 +652,8 @@ template <typename Error>
     if (!future)
         return std::unexpected { std::move(future.error()) };
     detail::spawnOn(loop,
-                    detail::runToGuest<Error>(state, std::move(source), std::max<std::size_t>(maxChunk, 1)));
+                    detail::runToGuest<Error>(
+                        state, std::move(source), std::move(reserve), std::max<std::size_t>(maxChunk, 1)));
     return GuestReadable<Error> { std::move(*stream), std::move(*future) };
 }
 
@@ -562,15 +661,20 @@ template <typename Error>
 /// written through before the guest's write completes, until the guest closes it (the sink is finished
 /// then) or a write fails (the guest's next write sees the stream dropped); the future resolves then. The
 /// coroutine runs on @p loop and holds @p sink's share. Called on the store's thread, from a host function.
-/// @return The future, for the guest; or the store's refusal, nothing started.
+/// @return The future, for the guest, failed with PumpBudget::refused (and the stream dropped with the call)
+///         when @p budget has no room for a pump; or the store's refusal. Nothing is started for either.
 template <typename Error>
 [[nodiscard]] std::expected<PumpFuture<Error>, component::api::ComponentCallError> pumpFromGuest(
     component::api::ComponentStore& store,
     core::net::EventLoop& loop,
     component::api::typed::PassedStream<uint8_t> const& data,
     std::shared_ptr<IByteSink<Error>> sink,
-    std::size_t maxChunk)
+    std::size_t maxChunk,
+    PumpBudget<Error> budget)
 {
+    auto reserve = reservePump(std::move(budget.bytes), budget.held);
+    if (reserve == nullptr)
+        return failedFuture<Error>(store, loop, std::move(budget.refused));
     auto stream = component::api::HostStream<uint8_t>::adopt(store, data.value());
     if (!stream)
         return std::unexpected { std::move(stream.error()) }; // uncovered(store-refused-end)
@@ -581,10 +685,11 @@ template <typename Error>
         return std::unexpected { std::move(future.error()) }; // uncovered(store-refused-end)
     if (auto piped = component::api::HostStream<uint8_t>::pipe(
             *stream,
-            std::make_shared<detail::FromGuestConsumer<Error>>(state, std::max<std::size_t>(maxChunk, 1)));
+            std::make_shared<detail::FromGuestConsumer<Error>>(
+                state, reserve, std::max<std::size_t>(maxChunk, 1)));
         !piped)
         return std::unexpected { std::move(piped.error()) }; // uncovered(store-refused-end)
-    detail::spawnOn(loop, detail::runFromGuest<Error>(state, std::move(sink)));
+    detail::spawnOn(loop, detail::runFromGuest<Error>(state, std::move(sink), std::move(reserve)));
     return std::move(*future);
 }
 

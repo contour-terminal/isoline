@@ -4,6 +4,7 @@
 // where it is made and given back where it goes, so that no number of objects within their own bounds can
 // make the host hold more than the budget's cap.
 
+#include <algorithm>
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
@@ -30,13 +31,16 @@ class HostByteBudget
     /// Counts @p bytes in, unless they would pass the cap.
     [[nodiscard]] BudgetAnswer take(std::size_t bytes) noexcept
     {
-        auto held = _held.load(std::memory_order_relaxed);
-        do
-        {
-            if (bytes > _cap || held > _cap - bytes)
-                return BudgetAnswer::Refused;
-        } while (!_held.compare_exchange_weak(held, held + bytes, std::memory_order_relaxed));
-        return BudgetAnswer::Taken;
+        return takeBetween(bytes, bytes, _cap) == bytes ? BudgetAnswer::Taken : BudgetAnswer::Refused;
+    }
+
+    /// Counts in as much of @p bytes as fits below @p limit.
+    /// @param bytes The bytes wanted.
+    /// @param limit The most the budget may hold then, whoever took it; at most the cap.
+    /// @return What it counted; 0 when that much is held already.
+    [[nodiscard]] std::size_t takeUpTo(std::size_t bytes, std::size_t limit) noexcept
+    {
+        return takeBetween(0, bytes, limit);
     }
 
     /// Counts @p bytes, taken before, out.
@@ -49,12 +53,27 @@ class HostByteBudget
     [[nodiscard]] std::size_t cap() const noexcept { return _cap; }
 
   private:
+    /// Counts in as much of @p most bytes as fits below @p limit, unless that is less than @p least.
+    /// @return What it counted; 0 when it counted nothing.
+    [[nodiscard]] std::size_t takeBetween(std::size_t least, std::size_t most, std::size_t limit) noexcept
+    {
+        auto held = _held.load(std::memory_order_relaxed);
+        auto taken = std::size_t { 0 };
+        do
+        {
+            taken = std::min(most, std::max(limit, held) - held);
+            if (taken < least)
+                return 0;
+        } while (!_held.compare_exchange_weak(held, held + taken, std::memory_order_relaxed));
+        return taken;
+    }
+
     std::size_t _cap;
     std::atomic<std::size_t> _held { 0 };
 };
 
-/// The bytes one object holds against a budget, given back when it goes. Without a budget (an object the
-/// host made from what a peer sent, bounded by core::http's limits), it counts nothing and refuses nothing.
+/// The bytes one object holds against a budget, given back when it goes. Without a budget (an object no
+/// store's guest holds), it counts nothing and refuses nothing.
 class HostBytesCharge
 {
   public:
@@ -99,6 +118,21 @@ class HostBytesCharge
         _bytes = bytes;
         return BudgetAnswer::Taken;
     }
+
+    /// Grows the charge by as much of @p bytes as its budget has below half its cap: all of them without a
+    /// budget. What is taken so leaves the other half to what must be taken whole, by resize().
+    /// @return What it grew by.
+    [[nodiscard]] std::size_t growInLowerHalf(std::size_t bytes) noexcept
+    {
+        if (_budget == nullptr)
+            return bytes;
+        auto const taken = _budget->takeUpTo(bytes, _budget->cap() / 2);
+        _bytes += taken;
+        return taken;
+    }
+
+    /// Gives everything back: the charge is of nothing, against the same budget.
+    void clear() noexcept { release(); }
 
     /// The budget it counts against; null for none.
     [[nodiscard]] std::shared_ptr<HostByteBudget> const& budget() const noexcept { return _budget; }

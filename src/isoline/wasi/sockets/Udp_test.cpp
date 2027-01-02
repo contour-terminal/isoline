@@ -303,6 +303,18 @@ TEST_CASE("Udp.datagramTooLarge")
           == "datagram-too-large");
 }
 
+// It is refused before it is queued: a socket whose queue takes none answers the same, and a smaller one is
+// the queue's to refuse.
+TEST_CASE("Udp.datagramTooLargeIsNotQueued")
+{
+    auto udp = UdpWorld { testing::loopbackPolicy(), WasiLimits { .maxQueuedDatagramOperations = 0 } };
+    auto peer = Peer { udp.world.loop };
+    auto socket = udp.udp();
+    auto const to = witV4(127, 0, 0, 1, peer.port);
+    CHECK(caseOf(udp.send(*socket, std::vector<uint8_t>(65'528), to)) == "datagram-too-large");
+    CHECK(caseOf(udp.send(*socket, std::vector<uint8_t>(65'527), to)) == "out-of-memory");
+}
+
 TEST_CASE("Udp.deniedDestination")
 {
     auto udp = UdpWorld { policyOf({ { NetworkOperation::Connect, "127.0.0.1:5000" } }) };
