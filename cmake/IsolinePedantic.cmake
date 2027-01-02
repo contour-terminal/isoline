@@ -330,6 +330,12 @@ function(isoline_apply_target_policy target)
     endif()
     if(arg_TEST AND type STREQUAL "EXECUTABLE")
         isoline_coverage_binary(${target})
+        # In a release link, MSVC's linker and lld-link fold functions of identical code into one. A listing of
+        # lowered code names an operation by its handler's address (interpreter::operationOfHeader()), which
+        # refuses two at one, so a test binary's functions stay apart. The library itself lists no code.
+        if(MSVC)
+            list(APPEND linkOptions /OPT:NOICF)
+        endif()
     endif()
     isoline_apply_build_options(${target} COMPILE ${compileOptions} ${languageOptions} LINK ${linkOptions})
     isoline_apply_tidy_command(${target})
