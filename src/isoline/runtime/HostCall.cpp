@@ -4,9 +4,11 @@
 #include <algorithm>
 #include <cstdint>
 #include <expected>
+#include <memory>
 #include <optional>
 #include <span>
 #include <utility>
+#include <variant>
 #include <vector>
 
 #include <isoline/Inline.hpp>
@@ -197,6 +199,54 @@ namespace
         return runHostFunction(store, executor, function, type, caller, args, hostArgs, results)
             .and_then([&] { return takeHostResults(store, type, results); });
     }
+
+    /// Makes @p access in @p slots, a component thread's: a get's value to @p results, a set's from @p args.
+    void accessContextSlot(uint64_t* slots,
+                           ContextSlotAccess access,
+                           std::span<Value const> args,
+                           std::span<Value> results) noexcept
+    {
+        ISOLINE_PRECONDITION(slots != nullptr);
+        ISOLINE_PRECONDITION(access.slot < ContextSlotCount);
+        auto& slot = std::span { slots, ContextSlotCount }[access.slot];
+        auto const isWide = access.width == ContextSlotWidth::Bits64;
+        switch (access.direction)
+        {
+            case ContextSlotDirection::Get:
+                ISOLINE_PRECONDITION(args.empty() && results.size() == 1);
+                results[0] = isWide ? Value { I64 { .bits = slot } }
+                                    : Value { I32 { .bits = static_cast<uint32_t>(slot) } };
+                return;
+            case ContextSlotDirection::Set:
+                ISOLINE_PRECONDITION(args.size() == 1 && results.empty());
+                slot = isWide ? std::get<I64>(args[0]).bits : uint64_t { std::get<I32>(args[0]).bits };
+                return;
+        }
+    }
+
+    /// The function of `context.get` or `context.set` (makeContextSlotFunction()).
+    class ContextSlotFunction final: public IHostFunction
+    {
+      public:
+        explicit ContextSlotFunction(ContextSlotAccess access) noexcept: _access { access } {}
+
+        /// The same access, for a caller that did not ask for contextSlot(): no engine is one.
+        [[nodiscard]] std::expected<void, Abrupt> call(HostContext& context,
+                                                       std::span<Value const> args,
+                                                       std::span<Value> results) noexcept override
+        {
+            accessContextSlot(context.store().contextSlots(), _access, args, results);
+            return {};
+        }
+
+        [[nodiscard]] std::optional<ContextSlotAccess> contextSlot() const noexcept override
+        {
+            return _access;
+        }
+
+      private:
+        ContextSlotAccess _access; ///< What it reads or writes.
+    };
 } // namespace
 
 std::expected<void, Abrupt> callHostFunction(Store& store,
@@ -253,6 +303,20 @@ std::expected<void, Abrupt> callTypedHost(Store& store,
             return std::unexpected { Abrupt { safe.error() } }; // uncovered(typed-return-collection-stopped)
         return {};
     });
+}
+
+std::shared_ptr<IHostFunction> makeContextSlotFunction(ContextSlotAccess access)
+{
+    ISOLINE_PRECONDITION(access.slot < ContextSlotCount);
+    return std::make_shared<ContextSlotFunction>(access);
+}
+
+void callContextSlot(Store& store,
+                     ContextSlotAccess access,
+                     std::span<Value const> args,
+                     std::span<Value> results) noexcept
+{
+    accessContextSlot(store.contextSlots(), access, args, results);
 }
 
 } // namespace isoline::runtime

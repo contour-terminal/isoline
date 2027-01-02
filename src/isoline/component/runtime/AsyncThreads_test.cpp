@@ -16,6 +16,8 @@
 #include <limits>
 #include <memory>
 #include <optional>
+#include <ranges>
+#include <string_view>
 #include <thread>
 #include <utility>
 #include <vector>
@@ -23,6 +25,7 @@
 #include <isoline/api/Store.hpp>
 #include <isoline/api/Types.hpp>
 #include <isoline/api/testing/RuntimeAccess.hpp>
+#include <isoline/component/Features.hpp>
 #include <isoline/component/binary/testing/Builder.hpp>
 #include <isoline/component/canonical/Trap.hpp>
 #include <isoline/component/canonical/Values.hpp>
@@ -35,11 +38,13 @@
 #include <isoline/component/runtime/Waitables.hpp>
 #include <isoline/component/runtime/testing/SchedulerFixtures.hpp>
 #include <isoline/component/runtime/testing/StoreFixtures.hpp>
+#include <isoline/fiber/testing/SystemFiberStacks.hpp>
 #include <isoline/runtime/Interrupt.hpp>
 #include <isoline/runtime/SharedLinearMemory.hpp>
 #include <isoline/runtime/WaiterTable.hpp>
 #include <isoline/runtime/Waiting.hpp>
 #include <isoline/runtime/testing/ManualWaitEnvironment.hpp>
+#include <isoline/testing/JoiningThread.hpp>
 
 using isoline::component::binary::CoreSort;
 using isoline::component::binary::PrimitiveValueType;
@@ -390,6 +395,100 @@ using CoreResult = std::optional<std::expected<uint32_t, isoline::api::CallError
 }
 
 } // namespace
+
+namespace
+{
+
+/// A component whose `run`, 100 times, sets its thread's context slot 0 to its argument plus the round, calls
+/// `thread.yield` and reads the slot: it returns in how many rounds it read another value.
+constexpr auto YieldsBetweenSetAndGet = std::string_view { R"((component
+  (core func $get (canon context.get i32 0))
+  (core func $set (canon context.set i32 0))
+  (core func $yield (canon thread.yield))
+  (core module $m
+    (import "" "get" (func $get (result i32)))
+    (import "" "set" (func $set (param i32)))
+    (import "" "yield" (func $yield (result i32)))
+    (func (export "run") (param $own i32) (result i32) (local $round i32) (local $wrong i32)
+      (loop $again
+        (call $set (i32.add (local.get $own) (local.get $round)))
+        (drop (call $yield))
+        (if (i32.ne (call $get) (i32.add (local.get $own) (local.get $round)))
+          (then (local.set $wrong (i32.add (local.get $wrong) (i32.const 1)))))
+        (local.set $round (i32.add (local.get $round) (i32.const 1)))
+        (br_if $again (i32.lt_u (local.get $round) (i32.const 100))))
+      (local.get $wrong)))
+  (core instance $i (instantiate $m (with "" (instance
+    (export "get" (func $get)) (export "set" (func $set)) (export "yield" (func $yield))))))
+  (func (export "run") (param "own" u32) (result u32) (canon lift (core func $i "run"))))
+)" };
+
+/// Where the ticks that resume the fibers run.
+enum class TicksOn : uint8_t
+{
+    OneThread,        ///< The test's own OS thread.
+    ChangingOsThreads ///< The test's own and new ones in turn, so that each fiber goes on on another.
+};
+
+} // namespace
+
+TEST_CASE("AsyncThreads.eachThreadKeepsItsContextSlots")
+{
+    // Two component threads take turns through thread.yield, each setting and reading context slot 0: each
+    // reads what it set, never what the other did, also when its fiber goes on on another OS thread.
+    isoline::fiber::testing::requireFiberBackends();
+    auto const engine = GENERATE(from_range(isoline::component::runtime::testing::enginesWithCompiled()));
+    auto const ticksOn = GENERATE(TicksOn::OneThread, TicksOn::ChangingOsThreads);
+    CAPTURE(engine, ticksOn);
+    auto options = isoline::component::runtime::testing::asyncOptions(engine);
+    options.features = options.features.with(isoline::component::ComponentFeature::Threading)
+                           .with(isoline::component::ComponentFeature::MoreAsyncBuiltins);
+    auto harness =
+        Harness { isoline::component::runtime::testing::componentOfText(YieldsBetweenSetAndGet), options };
+    auto& store = *harness.store;
+    auto const instance = harness.instance();
+    auto const& run = isoline::component::runtime::testing::liftedExport(store, instance, "run").core;
+    auto& task = store.resources().tasks().begin(instance, TaskExclusivity::Exclusive);
+    auto wrong = std::array<CoreResult, 2> {};
+    for (auto const index: std::views::iota(std::size_t { 0 }, wrong.size()))
+    {
+        auto const own =
+            isoline::api::Value { isoline::api::I32 { static_cast<uint32_t>(index + 1) << 16U } };
+        auto thread = store.scheduler().createThread(task, coreCaller(store, run, { own }, wrong[index]));
+        REQUIRE(thread.has_value());
+        thread->get().resumeLater();
+    }
+    auto ticks = uint32_t { 0 };
+    {
+        auto const active = ActiveCall { store };
+        auto const scope = store.coreStore().openInvocation();
+        auto ticked = std::optional<TickOutcome> {};
+        auto const tick = [&] {
+            auto const outcome = store.scheduler().tick();
+            ticked = outcome ? std::optional { *outcome } : std::nullopt;
+        };
+        while (store.scheduler().liveThreads() != 0)
+        {
+            // Two ticks here, two there: the fibers alternate, so each one's next turn is elsewhere.
+            if (ticksOn == TicksOn::ChangingOsThreads && (ticks / 2) % 2 == 1)
+            {
+                auto const elsewhere = isoline::testing::JoiningThread { tick };
+            }
+            else
+                tick();
+            REQUIRE(ticked == TickOutcome::Ran);
+            ++ticks;
+        }
+    }
+    store.resources().tasks().end(task.id());
+    CHECK(ticks == 2 * (100 + 1)); // each thread's start, and the end of each of its yields
+    for (auto const& result: wrong)
+    {
+        REQUIRE(result.has_value());
+        REQUIRE(result->has_value());
+        CHECK(**result == 0);
+    }
+}
 
 TEST_CASE("AsyncThreads.executorStoreDefaultsToSuspend")
 {

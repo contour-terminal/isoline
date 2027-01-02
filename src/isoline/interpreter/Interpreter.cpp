@@ -31,6 +31,7 @@
 #include <isoline/interpreter/SlotCodec.hpp>
 #include <isoline/meta/Check.hpp>
 #include <isoline/runtime/AtomicExecution.hpp>
+#include <isoline/runtime/ContextSlot.hpp>
 #include <isoline/runtime/DebugCode.hpp>
 #include <isoline/runtime/DebugHook.hpp>
 #include <isoline/runtime/FloatEnvironment.hpp>
@@ -579,13 +580,19 @@ class Invocation final: public garbagecollection::IRootSource
 
     /// Invokes @p function, of @p type, with @p args and writes its results to @p results: a module
     /// function's code runs from its frame, which enters as every frame does; a host function runs through
-    /// runtime::callHostFunction(), after its FunctionEntry poll, the embedder its caller.
+    /// runtime::callHostFunction(), after its FunctionEntry poll, the embedder its caller; a `context.get` or
+    /// `context.set` through runtime::callContextSlot(), with no poll.
     [[nodiscard]] ISOLINE_INTERPRETER_BODY std::expected<void, Abrupt> run(FuncAddr function,
                                                                            binary::FuncType const& type,
                                                                            std::span<Value const> const& args,
                                                                            std::span<Value> const& results)
     {
         auto const callee = entryCalleeAt(function);
+        if (callee.host != nullptr && callee.host->contextSlot) [[unlikely]]
+        {
+            runtime::callContextSlot(_context.store, *callee.host->contextSlot, args, results);
+            return {};
+        }
         if (auto const polled = _context.gate.poll(PollSite::FunctionEntry, _stepsLeft); !polled)
             return stop(polled.error());
         if (callee.host != nullptr)
@@ -793,12 +800,15 @@ class Invocation final: public garbagecollection::IRootSource
 
     /// call() of a callee the store names (an import, a table element, a reference): resolved, and its traps
     /// raised, before anything else: before the frame a tail call replaces ends, and before the FunctionEntry
-    /// poll.
+    /// poll. So a `context.get` or `context.set`, which takes no poll and is never a function of the frame's
+    /// own module, is told here, and call()'s common path does not ask.
     [[nodiscard]] ISOLINE_INTERPRETER_APART Flow callThrough(State& state, CallSite const& site) noexcept
     {
         auto const callee = resolve(state, site);
         if (!callee)
             return leaveTrapped(_context, state.stepsLeft, callee.error());
+        if (callee->host != nullptr && callee->host->contextSlot) [[unlikely]]
+            return accessContextSlotFrom(state, *callee->host, site);
         return callResolved(state, site, [&callee]() noexcept { return *callee; });
     }
 
@@ -864,6 +874,44 @@ class Invocation final: public garbagecollection::IRootSource
         refreshMemory0(state);
         state.pc += site.words;
         return Flow::Continue;
+    }
+
+    /// Calls @p host, a `context.get` or `context.set`, from the current frame, @p site's call, through
+    /// runtime::callContextSlot(), the one routine of every engine: with no poll and no frame. It runs no
+    /// code that could poll, collect or grow a memory, so nothing the registers hold changes. A tail call
+    /// ends the current frame first, and the access's results are the frame's.
+    [[nodiscard]] ISOLINE_INTERPRETER_APART Flow accessContextSlotFrom(State& state,
+                                                                       FunctionInstance const& host,
+                                                                       CallSite const& site) noexcept
+    {
+        auto* const arguments = state.fp + site.argumentSlot;
+        if (site.mode != CallMode::Tail)
+        {
+            accessContextSlot(host, arguments, arguments);
+            state.pc += site.words;
+            return Flow::Continue;
+        }
+        auto const ending = _storage->frames.back();
+        accessContextSlot(host, arguments, ending.results);
+        leaveFrame();
+        if (_storage->frames.empty())
+            return leaveReturning(_context, state.stepsLeft, ending.results);
+        return resumeCaller(state, ending.returnPc, ending.instance);
+    }
+
+    /// Makes the access of @p function, a `context.get` or `context.set`, its argument in slots from
+    /// @p arguments, its result to slots from @p results.
+    void accessContextSlot(FunctionInstance const& function, Slot const* arguments, Slot* results) noexcept
+    {
+        ISOLINE_PRECONDITION(function.contextSlot.has_value());
+        auto const& type = *function.type;
+        auto argument = std::array<Value, 1> {};
+        auto result = std::array<Value, 1> {};
+        auto const values = std::span { argument }.first(type.params.size());
+        auto const produced = std::span { result }.first(type.results.size());
+        loadValues(type.params, arguments, values);
+        runtime::callContextSlot(_context.store, *function.contextSlot, values, produced);
+        storeValues(type.results, produced, results);
     }
 
     /// Returns from the current frame (returnFromFunction()).

@@ -2003,7 +2003,8 @@ What a component store takes from the core store under it, and what it gives bac
   N hops nests N + 1 invocations, against the lower of `ComponentLimits::maxNestedCalls` and the engine's
   `StoreLimits::maxNestedInvocations` (Calls and re-entrancy, above; Stack per hop for the thread's stack).
 - **Steps.** One component call runs in one invocation scope, so its argument `realloc`s, the callee, its
-  `post-return` and every hop it nests share the one step budget (`maxSteps`) the outermost call opened.
+  `post-return` and every hop it nests share the one step budget (`maxSteps`) the outermost call opened. The
+  guest's `context.get` and `context.set` take none of it.
   One `instantiate` is one invocation too: every core instantiation and start function in it shares one
   budget, beside `maxInstantiationSteps`, which counts the plan's own steps.
 - **Memory provision.** A store on an allocator that provides one memory (Memory provision, above) holds
@@ -2104,7 +2105,7 @@ At one poll that tests the interrupt, the interrupt is checked before the step c
 its budget runs out, in the same order:
 
 <!-- poll-sites:begin -->
-- **function entry** (one step): every callee entry, before its first instruction: call, call_indirect, call_ref, the tail calls return_call*, host callees, and the embedder's entry; before the call depth and the frame's stack charge are checked, so a call refused for its stack has cost its step, and a spent step budget traps before an exhausted stack.
+- **function entry** (one step): every callee entry, before its first instruction: call, call_indirect, call_ref, the tail calls return_call*, host callees, and the embedder's entry (but never a component's context.get or context.set, whose access every engine makes itself); before the call depth and the frame's stack charge are checked, so a call refused for its stack has cost its step, and a spent step budget traps before an exhausted stack.
 - **loop back-edge** (one step): every transfer of control to a loop label, whatever the instruction: br, br_if, br_table, br_on_null, br_on_non_null, br_on_cast, br_on_cast_fail, and a try_table catch clause.
 - **host return** (one step): every return from a host function, whatever it returned; an interrupt, and then a spent step budget, replaces its outcome.
 - **bulk granule** (one step): before every 65536 bytes of memory.fill, memory.copy, memory.init and instantiation's data copies, and every 4096 elements of table.fill, table.copy, table.init and instantiation's element copies and element item evaluation; for the arrays, before every 65536 bytes of numeric or packed elements, or 4096 reference elements, of array.new and array.new_default past one granule, array.new_data, array.new_elem, array.fill, array.copy, array.init_data and array.init_elem; copies visit their granules backwards when the destination is above the source.
@@ -2120,6 +2121,13 @@ its budget runs out, in the same order:
 The block is generated from `runtime::PollSiteTable`, as the limits are. An `IPollObserver` given to the
 store (`StoreOptions::observer`) sees every poll, on the executing thread, before the interrupt is
 checked; poll-counting tests and profilers use it.
+
+**A component's `context.get` and `context.set` are no poll site.** They are functions a guest imports, but no
+host function runs for one: every engine reads or writes the current thread's context slot itself, however the
+guest reaches the function (a direct, indirect, reference or tail call) and where the host calls it. Such an access
+takes no step, no observer sees it, and it charges no stack values, so it succeeds at the deepest call the limits
+permit. The code around it still polls, at its loops and function entries, and so stays interruptible. Every other
+canonical built-in is a host callee and polls as one.
 
 Every poll charges its step where the list says, in every mode. In Production code compiled without observer
 polls, a loop back edge that a call of a function the module defines covers on every path through the loop's

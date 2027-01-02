@@ -22,7 +22,7 @@ Every run of a phase prints its checksum; the paths must agree on it, or the run
 
 Usage: python3 -I benchmarks/component/measure.py run [--tree out/clang-release] [--runs 10] [--core N]
                                                       [--target 0.5] [--json out/component-benchmark.json]
-                                                      [--benchmark extension|async]
+                                                      [--benchmark extension|async|context-slots]
        python3 -I benchmarks/component/measure.py report [--json out/component-benchmark.json]
                                                          [--doc docs/design/component-model.md]
        python3 -I benchmarks/component/measure.py check [--tree out/clang-release]
@@ -44,6 +44,15 @@ the async export's over the sync export's, called with callAsync() (flagged abov
 same without the embedder's per-call bookkeeping); it reports and gates nothing, and writes
 out/component-async-benchmark.json unless --json names another file. `report --json` of that file prints its table.
 
+`run --benchmark context-slots` measures what a component pays for the C stack pointer that wasi-sdk 34 keeps in
+context slot 0 (issue #576, context-slots/README.md): five loops of a committed wasm32-wasip3 guest, run by the
+tree's `isoline`, against the same loops as a core module and against the pinned Wasmtime. Times and counts are per
+loop iteration, taken as above. The runners' checksums are compared at one count they share, the instruction count's
+W + N, as each runner's timed runs have an N of their own. A runner whose program is absent skips its rows, a machine
+without valgrind counts no instructions, and one without taskset (macOS) times unpinned: each says so. The bars
+(CONTEXT_SLOT_BARS) are reported, not enforced. It writes out/component-context-slots-benchmark.json unless --json
+names another file; `check` counts the same rows' instructions and reports them too.
+
 Beside the steady state, `run` and `check` report load's first call, (I(1) - I(0)) / 1 with no warm-up: what
 a session's first load pays, the one-time set-up included, which the bar does not judge.
 """
@@ -51,6 +60,7 @@ a session's first load pays, the one-time set-up included, which the bar does no
 import argparse
 import json
 import math
+import operator
 import os
 import pathlib
 import platform
@@ -60,6 +70,7 @@ import statistics
 import subprocess
 import sys
 import time
+import typing
 
 HERE = pathlib.Path(__file__).resolve().parent
 ROOT = HERE.parent.parent
@@ -71,6 +82,9 @@ DEFAULT_DOC = ROOT / "docs" / "design" / "component-model.md"
 DEFAULT_BASELINE = HERE / "baseline-instructions.json"
 ASYNC_BINARY = "benchmarks/component/isoline-component-async-benchmark"
 DEFAULT_ASYNC_JSON = ROOT / "out" / "component-async-benchmark.json"
+CONTEXT_SLOTS = HERE / "context-slots"
+ISOLINE_CLI = "src/isoline/cli/isoline"
+DEFAULT_CONTEXT_SLOTS_JSON = ROOT / "out" / "component-context-slots-benchmark.json"
 # The exit status of a check that does not apply to the tree (CTest's SKIP_RETURN_CODE).
 SKIPPED = 77
 REPORT_BEGIN = "<!-- component-benchmark:begin -->"
@@ -151,9 +165,9 @@ def pairedDifferenceMedian(pairs):
 
 
 def aaSpread(first, second):
-    """How far apart two medians of the same path are, relative to their mean."""
+    """How far apart two medians of the same path are, relative to their mean: infinitely, where that is no time."""
     mean = (first + second) / 2
-    return abs(first - second) / mean if mean > 0 else 0.0
+    return abs(first - second) / mean if mean > 0 else math.inf
 
 
 def iterationsFor(perIteration, target):
@@ -184,19 +198,20 @@ def perCallInstructions(atMore, atFewer, iterations, warmup):
     return (atMore - atFewer) / iterations
 
 
-def countedInstructions(commandAt, row, label, scratch):
+def countedInstructions(commandAt, row, label, scratch, options=(), readChecksum=checksumOf):
     """The instructions per call of the runs commandAt(n) makes, at the row (N, W)'s W + N and W, and the checksum
-    of its run at W + N; label names their callgrind files in scratch."""
+    of its run at W + N, as readChecksum reads it from the output; label names their callgrind files in scratch,
+    options are callgrind's further ones."""
     iterations, warmup = row
     totals = {}
     checksum = None
     more, fewer = countedRuns(iterations, warmup)
     for n in (more, fewer):
         out = scratch / f"{label}.{n}.callgrind"
-        output = run(commandAt(n), ("valgrind", "--tool=callgrind", f"--callgrind-out-file={out}"))
+        output = run(commandAt(n), ("valgrind", "--tool=callgrind", *options, f"--callgrind-out-file={out}"))
         totals[n] = callgrindInstructions(out.read_text())
         if n == more:
-            checksum = checksumOf(output)
+            checksum = readChecksum(output)
     return perCallInstructions(totals[more], totals[fewer], iterations, warmup), checksum
 
 
@@ -445,35 +460,62 @@ def idlestCore(seconds=2.0):
 
 
 def timed(command, core):
-    """The seconds one pinned run takes, and its output."""
+    """The seconds one run takes, pinned to core unless that is None, and its output."""
+    prefix = () if core is None else ("taskset", "-c", str(core))
     start = time.perf_counter()
-    output = run(command, ("taskset", "-c", str(core)))
+    output = run(command, prefix)
     return time.perf_counter() - start, output
 
 
-def calibrate(tree, path, engine, phase, warmup, core, target):
-    """The N whose t(W + N) - t(W) takes about target seconds."""
-    time0 = min(timed(commandOf(tree, path, engine, phase, warmup), core)[0] for _ in range(3))
-    probe = 16
+def calibrate(commandAt, warmup, core, target, most=math.inf):
+    """The N whose t(W + N) - t(W), of the runs commandAt(n) makes, takes about target seconds, or the one whose W + N
+    is most, the largest n a run takes, where that is fewer."""
+    def fastest(n, runs):
+        return min(timed(commandAt(n), core)[0] for _ in range(runs))
+
+    limit = most - warmup
+    time0 = fastest(warmup, 3)
+    probe = min(16, limit)
     while True:
-        elapsed = timed(commandOf(tree, path, engine, phase, warmup + probe), core)[0] - time0
+        elapsed = fastest(warmup + probe, 1) - time0
         if elapsed >= CALIBRATION_SECONDS:
-            return iterationsFor(elapsed / probe, target)
-        probe *= 4
+            # Again, as one run that a busy machine stalled would pass for a slow loop and give a far too small N.
+            elapsed = min(elapsed, fastest(warmup + probe, 2) - time0)
+        if elapsed >= CALIBRATION_SECONDS:
+            return min(iterationsFor(elapsed / probe, target), limit)
+        if probe == limit:
+            return limit
+        probe = min(probe * 4, limit)
 
 
-def series(tree, tables, engine, phase, warmup, counts, core, runs):
-    """{path: [(t(W + N), t(W))]}: runs rounds, the paths interleaved within each, the two runs alternating."""
-    pairs = {path: [] for path in tables["paths"]}
+def series(commandsAt, warmup, counts, core, runs):
+    """{name: [(t(W + N), t(W))]} of commandsAt's {name: commandAt}: runs rounds, the names interleaved within each,
+    the two runs alternating."""
+    pairs = {name: [] for name in commandsAt}
     for index in range(runs):
-        for path in tables["paths"]:
-            more, fewer = countedRuns(counts[path], warmup)
+        for name, commandAt in commandsAt.items():
+            more, fewer = countedRuns(counts[name], warmup)
             # Alternately the longer run first and the shorter, so that neither always runs on a core the other
             # warmed.
             order = (more, fewer) if index % 2 == 0 else (fewer, more)
-            elapsed = {n: timed(commandOf(tree, path, engine, phase, n), core)[0] for n in order}
-            pairs[path].append((elapsed[more], elapsed[fewer]))
+            elapsed = {n: timed(commandAt(n), core)[0] for n in order}
+            pairs[name].append((elapsed[more], elapsed[fewer]))
     return pairs
+
+
+def timeRows(commandsAt, warmup, core, runs, target, most=math.inf):
+    """{name: {per_call, iterations, aa_spread}} of commandsAt's {name: commandAt}, timed against each other, no run at
+    more than most iterations."""
+    counts = {name: calibrate(commandAt, warmup, core, target, most) for name, commandAt in commandsAt.items()}
+    first = series(commandsAt, warmup, counts, core, runs)
+    second = series(commandsAt, warmup, counts, core, runs)
+    rows = {}
+    for name in commandsAt:
+        median = pairedDifferenceMedian(first[name])
+        repeat = pairedDifferenceMedian(second[name])
+        rows[name] = {"iterations": counts[name], "per_call": median / counts[name],
+                      "aa_spread": aaSpread(median, repeat)}
+    return rows
 
 
 def measureTimes(tree, tables, core, runs, target):
@@ -481,18 +523,279 @@ def measureTimes(tree, tables, core, runs, target):
     times = {}
     for engine in tables["engines"]:
         for phase, _, warmup in tables["phases"]:
-            counts = {path: calibrate(tree, path, engine, phase, warmup, core, target) for path in tables["paths"]}
-            first = series(tree, tables, engine, phase, warmup, counts, core, runs)
-            second = series(tree, tables, engine, phase, warmup, counts, core, runs)
-            for path in tables["paths"]:
-                median = pairedDifferenceMedian(first[path])
-                repeat = pairedDifferenceMedian(second[path])
-                row = {"iterations": counts[path], "per_call": median / counts[path],
-                       "aa_spread": aaSpread(median, repeat)}
-                times.setdefault(engine, {}).setdefault(phase, {})[path] = row
+            commandsAt = {path: lambda n, path=path: commandOf(tree, path, engine, phase, n)
+                          for path in tables["paths"]}
+            rows = timeRows(commandsAt, warmup, core, runs, target)
+            times.setdefault(engine, {})[phase] = rows
+            for path, row in rows.items():
                 print(f"time {engine} {phase} {path}: {row['per_call'] * 1e6:.2f} us per call "
-                      f"(N={counts[path]}, A/A {row['aa_spread'] * 100:.2f} %)", flush=True)
+                      f"(N={row['iterations']}, A/A {row['aa_spread'] * 100:.2f} %)", flush=True)
     return times
+
+
+# ---- the context-slots benchmark (issue #576) -------------------------------------------------------------
+
+class ContextSlotRunner(typing.NamedTuple):
+    """One way to run a phase's loop: the program (a contextSlotPrograms() key), its options, the guest and the
+    arguments after it, templates of {phase} and {n}. A counted run adds countedOptions to the program's own and
+    callgrindOptions to callgrind's."""
+    name: str
+    program: str
+    options: tuple
+    guest: str
+    arguments: tuple
+    countedOptions: tuple = ()
+    callgrindOptions: tuple = ()
+
+
+# Every engine checks bounds explicitly, without guard pages, as each loop's code is then alike. Wasmtime under
+# callgrind as scripts/benchmark.py counts it: its compiler on the calling thread (a pool's idle threads spin), its
+# code checked as it is written.
+ISOLINE_OPTIONS = ("run", "--no-cache", "--bounds", "explicit")
+CONTEXT_SLOT_RUNNERS = (
+    ContextSlotRunner("isoline-component", "isoline", ISOLINE_OPTIONS, "component.wasm", ("{phase}", "{n}")),
+    ContextSlotRunner("isoline-core", "isoline", ISOLINE_OPTIONS, "core.wasm", ("--invoke", "loop_{phase}", "{n}")),
+    ContextSlotRunner("wasmtime-component", "wasmtime",
+                      ("run", "-W", "component-model-async=y,timeout=86400s", "-S", "p3=y",
+                       "-O", "memory-reservation=0", "-O", "memory-guard-size=0"),
+                      "component.wasm", ("{phase}", "{n}"),
+                      countedOptions=("-C", "parallel-compilation=n"),
+                      callgrindOptions=("--smc-check=all-non-file",)),
+)
+# (phase, N, W, the guests that have its loop). N is the instruction count's; the wall times calibrate their own. W
+# passes the first 7 069 iterations of sin's loop, whose small arguments take libm's shorter paths.
+EVERY_GUEST = ("component.wasm", "core.wasm")
+CONTEXT_SLOT_PHASES = (
+    ("get", 50_000, 10_000, ("component.wasm",)),
+    ("getset", 50_000, 10_000, ("component.wasm",)),
+    ("sqrt", 50_000, 10_000, EVERY_GUEST),
+    ("sin", 50_000, 10_000, EVERY_GUEST),
+    ("malloc", 50_000, 10_000, EVERY_GUEST),
+)
+# The most iterations a run takes: the loops count in an int, and `isoline run --invoke` wraps a larger number to a
+# negative one, whose loop runs no iteration and still succeeds.
+CONTEXT_SLOT_MOST = 2**31 - 1
+# The runner every bar judges.
+CONTEXT_SLOT_JUDGED = "isoline-component"
+
+
+class ContextSlotBar(typing.NamedTuple):
+    """A phase's bar: CONTEXT_SLOT_JUDGED's time over the runner over's is timeHolds() the limit, and, where
+    countsToo, its instructions are at most over's."""
+    phase: str
+    over: str
+    timeHolds: typing.Callable
+    limit: float
+    countsToo: bool
+
+
+# The bars ("Measuring" of docs/superpowers/specs/2026-12-29-context-slot-intrinsics-design.md): a bare access beats
+# Wasmtime's by time with no more instructions, and a libc call that keeps a stack frame comes within 10 % of the
+# core module's. sqrt, which keeps none, is the control.
+CONTEXT_SLOT_BARS = (
+    ContextSlotBar("get", "wasmtime-component", operator.lt, 1.00, True),
+    ContextSlotBar("getset", "wasmtime-component", operator.lt, 1.00, True),
+    ContextSlotBar("sin", "isoline-core", operator.le, 1.10, False),
+    ContextSlotBar("malloc", "isoline-core", operator.le, 1.10, False),
+)
+
+
+def wasmtimePath():
+    """The pinned Wasmtime where scripts/fetch-tools.py has fetched it before, else None: a run downloads nothing."""
+    completed = subprocess.run([sys.executable, "-I", str(ROOT / "scripts" / "fetch-tools.py"), "--tool", "wasmtime",
+                                "--cached"], capture_output=True, text=True)
+    return completed.stdout.strip() or None
+
+
+def contextSlotPrograms(tree):
+    """{program: its path, or None where it is absent}."""
+    isoline = tree / ISOLINE_CLI
+    return {"isoline": str(isoline) if isoline.is_file() else None, "wasmtime": wasmtimePath()}
+
+
+def contextSlotRunnersPresent(programs):
+    """The runners whose program is present; a message names each other one."""
+    present = []
+    for runner in CONTEXT_SLOT_RUNNERS:
+        if programs[runner.program]:
+            present.append(runner)
+        else:
+            hint = " (scripts/fetch-tools.py --tool wasmtime fetches it)" if runner.program == "wasmtime" else ""
+            print(f"context-slots: {runner.name} skipped: no {runner.program}{hint}", flush=True)
+    return present
+
+
+def contextSlotRunnersOf(phase, runners):
+    """Those of runners whose guest has the phase's loop."""
+    guests = next(guests for name, _, _, guests in CONTEXT_SLOT_PHASES if name == phase)
+    return [runner for runner in runners if runner.guest in guests]
+
+
+def contextSlotCommandOf(programs, runner, phase, iterations, counted=False):
+    options = (*runner.options, *(runner.countedOptions if counted else ()))
+    arguments = [argument.format(phase=phase, n=iterations) for argument in runner.arguments]
+    return [programs[runner.program], *options, str(CONTEXT_SLOTS / runner.guest), *arguments]
+
+
+def contextSlotChecksum(output):
+    """A run's result as a number: the component prints it as "checksum <number>", `isoline run --invoke` alone, and
+    each spells a double its own way."""
+    try:
+        return float(output.split()[-1])
+    except (IndexError, ValueError):
+        raise Refused(f"no checksum in {output!r}") from None
+
+
+def requireAgreement(phase, checksums):
+    """Refused unless the phase's {runner: checksum}, all of one count of iterations, are alike."""
+    if len(set(checksums.values())) > 1:
+        raise Refused(f"the runners disagree on {phase}'s checksum: {checksums}")
+
+
+def agreeOnContextSlots(programs, runners):
+    """Refuses a phase whose runners disagree on its result at the instruction count's W + N, for a run that counts no
+    instructions: measureContextSlotInstructions() compares them itself."""
+    for phase, iterations, warmup, _ in CONTEXT_SLOT_PHASES:
+        more, _ = countedRuns(iterations, warmup)
+        checksums = {runner.name: contextSlotChecksum(run(contextSlotCommandOf(programs, runner, phase, more)))
+                     for runner in contextSlotRunnersOf(phase, runners)}
+        requireAgreement(phase, checksums)
+
+
+def measureContextSlotInstructions(programs, runners, scratch):
+    """{phase: {runner: instructions per iteration}}, refusing a phase the runners disagree on."""
+    counts = {}
+    for phase, iterations, warmup, _ in CONTEXT_SLOT_PHASES:
+        checksums = {}
+        for runner in contextSlotRunnersOf(phase, runners):
+            def commandAt(n, runner=runner):
+                return contextSlotCommandOf(programs, runner, phase, n, counted=True)
+            count, checksums[runner.name] = countedInstructions(
+                commandAt, (iterations, warmup), f"context-slots.{phase}.{runner.name}", scratch,
+                options=runner.callgrindOptions, readChecksum=contextSlotChecksum)
+            counts.setdefault(phase, {})[runner.name] = count
+            print(f"instructions {phase} {runner.name}: {count:.1f} per iteration", flush=True)
+        requireAgreement(phase, checksums)
+    return counts
+
+
+def measureContextSlotTimes(programs, runners, core, runs, target):
+    """{phase: {runner: {per_call, iterations, aa_spread}}}, a call being one iteration."""
+    times = {}
+    for phase, _, warmup, _ in CONTEXT_SLOT_PHASES:
+        commandsAt = {runner.name: lambda n, runner=runner: contextSlotCommandOf(programs, runner, phase, n)
+                      for runner in contextSlotRunnersOf(phase, runners)}
+        times[phase] = timeRows(commandsAt, warmup, core, runs, target, most=CONTEXT_SLOT_MOST)
+        for name, row in times[phase].items():
+            print(f"time {phase} {name}: {row['per_call'] * 1e9:.2f} ns per iteration (N={row['iterations']}, "
+                  f"A/A {row['aa_spread'] * 100:.2f} %)", flush=True)
+    return times
+
+
+def contextSlotVerdicts(seconds, instructions):
+    """[(bar, verdict, what was measured)] for CONTEXT_SLOT_BARS, over {phase: {runner: seconds}} and
+    {phase: {runner: instructions}}, either None where it was not measured. "missed" is a part that does not hold,
+    "held" is every part measured and holding, and "open" is the rest. A time that is not above zero is noise, and
+    counts as not measured."""
+    def both(measured, bar):
+        cells = (measured or {}).get(bar.phase, {})
+        if not {CONTEXT_SLOT_JUDGED, bar.over} <= cells.keys():
+            return None
+        return cells[CONTEXT_SLOT_JUDGED], cells[bar.over]
+
+    verdicts = []
+    for bar in CONTEXT_SLOT_BARS:
+        parts = []
+        found = []
+        times = both(seconds, bar)
+        if times and min(times) <= 0:
+            times = None
+        parts.append(times and bar.timeHolds(times[0] / times[1], bar.limit))
+        found.append(f"time {times[0] / times[1]:.3f} of {bar.over}'s" if times else "time not measured")
+        if bar.countsToo:
+            # Whole instructions, as a program's start varies by some thousands of them between two processes.
+            counts = both(instructions, bar)
+            parts.append(counts and round(counts[0]) <= round(counts[1]))
+            found.append(f"{counts[0]:.1f} instructions against {counts[1]:.1f}" if counts
+                         else "instructions not counted")
+        verdict = "missed" if False in parts else "open" if None in parts else "held"
+        verdicts.append((bar, verdict, ", ".join(found)))
+    return verdicts
+
+
+def contextSlotBarLines(seconds, instructions):
+    """The report's line on each bar."""
+    signs = {operator.lt: "below", operator.le: "at most"}
+    return [f"{bar.phase}: {verdict}: {found} (the bar: {signs[bar.timeHolds]} {bar.limit:.2f}"
+            f"{', no more instructions' if bar.countsToo else ''})."
+            for bar, verdict, found in contextSlotVerdicts(seconds, instructions)]
+
+
+def contextSlotReportMarkdown(result):
+    """The context-slots report: time and, where counted, instructions per iteration of every phase on every runner,
+    and the bars' verdicts, which it reports and does not enforce."""
+    runners = result["tables"]["runners"]
+    pinned = "not pinned" if result["core"] is None else f"pinned to core {result['core']}"
+    before, after = result["load"]
+    lines = [f"Measured on {result['machine']} with {result['tree']}; wall time {pinned}, {result['runs']} pairs per "
+             f"series, twice (A/A), load average {before:.1f} before and {after:.1f} after.", ""]
+    lines += ["| loop | " + " | ".join(runners) + " | worst A/A |", "|---|" + "---:|" * (len(runners) + 1)]
+    for phase, rows in result["times"].items():
+        cells = " | ".join(f"{rows[name]['per_call'] * 1e9:.2f} ns" if name in rows else "" for name in runners)
+        worst = max(row["aa_spread"] for row in rows.values())
+        flag = "" if worst < AA_SPREAD_LIMIT else " (not quiet)"
+        lines.append(f"| {phase} | {cells} | {worst * 100:.2f} %{flag} |")
+    lines += ["", "Wall time per iteration (median of t(W + N) − t(W) over N, N calibrated per runner).", ""]
+    if result["instructions"]:
+        lines += ["| loop | " + " | ".join(runners) + " |", "|---|" + "---:|" * len(runners)]
+        for phase, counts in result["instructions"].items():
+            cells = " | ".join(f"{counts[name]:,.1f}" if name in counts else "" for name in runners)
+            lines.append(f"| {phase} | {cells} |")
+        lines += ["", f"Instructions per iteration (callgrind {result['valgrind']}, W + N iterations less W, over N).",
+                  ""]
+    seconds = {phase: {name: row["per_call"] for name, row in rows.items()} for phase, rows in result["times"].items()}
+    lines += [f"- {line}" for line in contextSlotBarLines(seconds, result["instructions"])]
+    return "\n".join(lines) + "\n"
+
+
+def runContextSlots(arguments):
+    tree = pathlib.Path(arguments.tree).resolve()
+    scratch = ROOT / "out" / "component-benchmark-callgrind"
+    scratch.mkdir(parents=True, exist_ok=True)
+    programs = contextSlotPrograms(tree)
+    if not programs["isoline"]:
+        raise Refused(f"{tree} has no {ISOLINE_CLI}")
+    runners = contextSlotRunnersPresent(programs)
+    valgrind = instructions = None
+    if shutil.which("valgrind"):
+        valgrind = subprocess.run(["valgrind", "--version"], capture_output=True, text=True).stdout.strip()
+        instructions = measureContextSlotInstructions(programs, runners, scratch)
+    else:
+        print("context-slots: instructions not counted: no valgrind", flush=True)
+        agreeOnContextSlots(programs, runners)
+    core = arguments.core
+    if core is None and shutil.which("taskset"):
+        core = idlestCore()
+    print("wall time not pinned: no taskset" if core is None else f"wall time pinned to core {core}", flush=True)
+    before = os.getloadavg()[0]
+    times = measureContextSlotTimes(programs, runners, core, arguments.runs, arguments.target)
+    result = {"machine": f"{platform.machine()} {platform.processor() or platform.system()}",
+              "tree": tree.name, "valgrind": valgrind, "core": core, "runs": arguments.runs,
+              "load": [before, os.getloadavg()[0]], "tables": {"runners": [runner.name for runner in runners]},
+              "instructions": instructions, "times": times}
+    pathlib.Path(arguments.json or DEFAULT_CONTEXT_SLOTS_JSON).write_text(json.dumps(result, indent=2) + "\n")
+    print(contextSlotReportMarkdown(result))
+    return 0
+
+
+def checkContextSlots(tree, scratch):
+    """Counts the context-slots rows' instructions and reports them and the bars: no count is pinned and no bar
+    enforced yet, so that only a run that fails, or a wrong result, fails the check."""
+    programs = contextSlotPrograms(tree)
+    runners = contextSlotRunnersPresent(programs)
+    instructions = measureContextSlotInstructions(programs, runners, scratch)
+    for line in contextSlotBarLines(None, instructions):
+        print(f"measure.py check: context-slots, reported, not enforced: {line}")
 
 
 # ---- the report ------------------------------------------------------------------------------------------
@@ -567,8 +870,10 @@ def runExtension(arguments):
     return 0
 
 
-# What `run --benchmark` runs, by name: the extension benchmark (the default) or the async call benchmark.
-BENCHMARKS = {"extension": runExtension, "async": runAsync}
+# What `run --benchmark` runs, by name; the extension benchmark is the default.
+BENCHMARKS = {"extension": runExtension, "async": runAsync, "context-slots": runContextSlots}
+# The report of each benchmark's json, by the key of its tables that no other has.
+REPORTS = {"paths": reportMarkdown, "scenarios": asyncReportMarkdown, "runners": contextSlotReportMarkdown}
 
 
 def commandRun(arguments):
@@ -577,11 +882,11 @@ def commandRun(arguments):
 
 def commandReport(arguments):
     result = json.loads(pathlib.Path(arguments.json).read_text())
-    isAsync = "scenarios" in result["tables"]
-    if isAsync and arguments.doc:
-        raise Refused("the doc's block is the extension benchmark's table: the async benchmark's json "
-                      "is not written into it")
-    markdown = asyncReportMarkdown(result) if isAsync else reportMarkdown(result)
+    report = next(report for key, report in REPORTS.items() if key in result["tables"])
+    if report is not reportMarkdown and arguments.doc:
+        raise Refused("the doc's block is the extension benchmark's table: the async and context-slots benchmarks' "
+                      "json is not written into it")
+    markdown = report(result)
     if arguments.doc:
         writeReport(pathlib.Path(arguments.doc), markdown)
     print(markdown)
@@ -630,6 +935,7 @@ def commandCheck(arguments):
         paths = phases.get(ONE_CALL_PHASE, {})
         if "typed" in paths and BASELINE in paths:
             print(f"measure.py check: {oneCallLine(engine, oneCallInstructions(tree, engine, list(paths), scratch))}")
+    checkContextSlots(tree, scratch)
     return 1 if moved or missed else 0
 
 

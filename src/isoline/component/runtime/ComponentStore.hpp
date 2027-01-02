@@ -420,6 +420,8 @@ class StoreStackSwitcher final: public IStackSwitcher
         return state;
     }
 
+    void publishContextSlots(uint64_t* slots) noexcept override { _store->setContextSlots(_key, slots); }
+
   private:
     isoline::api::Store* _store;
     isoline::api::ExecutionContextKey _key;

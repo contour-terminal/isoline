@@ -3,10 +3,12 @@
 
 #include <cstdint>
 #include <expected>
+#include <memory>
 #include <optional>
 #include <span>
 
 #include <isoline/runtime/Abrupt.hpp>
+#include <isoline/runtime/ContextSlot.hpp>
 #include <isoline/runtime/Instantiate.hpp>
 #include <isoline/runtime/Store.hpp>
 #include <isoline/runtime/TypedHostFrame.hpp>
@@ -74,5 +76,27 @@ namespace isoline::runtime
                                                         uint64_t cost,
                                                         TypedHostBody body,
                                                         void* data) noexcept;
+
+/// Makes the function of `canon context.get` or `canon context.set`: added to a store under its core type (a
+/// get is () -> (t), a set (t) -> ()), it is one every engine calls with callContextSlot().
+/// @param access What it reads or writes; its slot is below ContextSlotCount (checked).
+/// @return The host function, whose IHostFunction::contextSlot() is @p access.
+/// @throws std::bad_alloc When the host has no memory for it.
+[[nodiscard]] std::shared_ptr<IHostFunction> makeContextSlotFunction(ContextSlotAccess access);
+
+/// Calls a function of FunctionInstance::contextSlot, whoever its caller is: what an executor does in place
+/// of the FunctionEntry poll and callHostFunction(). It is no host call: it polls nowhere, so it takes no
+/// step and no observer sees it; it charges no frame, so it cannot fail; and it runs no code of the host.
+///
+/// Precondition (checked): a component thread's code runs (Store::contextSlots() is not null), and @p args
+/// and @p results are as wide as the access's core type.
+/// @param store The store it runs in, whose current thread's slots it accesses.
+/// @param access The access.
+/// @param args Its arguments: a set's value; none for a get.
+/// @param results Receives its results: a get's value; none for a set.
+void callContextSlot(Store& store,
+                     ContextSlotAccess access,
+                     std::span<Value const> args,
+                     std::span<Value> results) noexcept;
 
 } // namespace isoline::runtime

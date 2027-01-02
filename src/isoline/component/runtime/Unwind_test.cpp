@@ -3,19 +3,23 @@
 #include <catch2/generators/catch_generators.hpp>
 #include <catch2/generators/catch_generators_range.hpp>
 
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <expected>
 #include <functional>
 #include <memory>
 #include <optional>
+#include <span>
 #include <string>
 #include <string_view>
 #include <utility>
 #include <variant>
 #include <vector>
 
+#include <isoline/api/Store.hpp>
 #include <isoline/api/Types.hpp>
+#include <isoline/api/testing/RuntimeAccess.hpp>
 #include <isoline/component/Limits.hpp>
 #include <isoline/component/canonical/Trap.hpp>
 #include <isoline/component/canonical/Values.hpp>
@@ -46,6 +50,7 @@ using isoline::component::runtime::PassedValues;
 using isoline::component::runtime::ResolvedImports;
 using isoline::component::runtime::StoreState;
 using isoline::component::runtime::TaskExclusivity;
+using isoline::component::runtime::TaskInProgress;
 using isoline::component::runtime::Thread;
 using isoline::component::runtime::testing::asyncOptions;
 using isoline::component::runtime::testing::call;
@@ -851,4 +856,83 @@ TEST_CASE("Unwind.storeIsBusyUntilReleased")
     CHECK(rig.destructor->destroyed == std::vector<uint32_t> { 7 });
     CHECK(rig.destructor->activeCalls == 1);
     CHECK(rig.harness.store->activeCalls() == 0);
+}
+
+namespace
+{
+
+/// A component whose `trap` sets its thread's context slot 0 to 42 and traps, whose `keep` sets it to 7, and
+/// whose `first` returns it.
+constexpr auto SetsContextAndTraps = std::string_view { R"((component
+  (core func $get (canon context.get i32 0))
+  (core func $set (canon context.set i32 0))
+  (core module $m
+    (import "" "get" (func $get (result i32)))
+    (import "" "set" (func $set (param i32)))
+    (func (export "trap") (call $set (i32.const 42)) unreachable)
+    (func (export "keep") (call $set (i32.const 7)))
+    (func (export "first") (result i32) (call $get)))
+  (core instance $i (instantiate $m (with "" (instance (export "get" (func $get)) (export "set" (func $set))))))
+  (func (export "trap") (canon lift (core func $i "trap")))
+  (func (export "keep") (canon lift (core func $i "keep")))
+  (func (export "first") (result u32) (canon lift (core func $i "first"))))
+)" };
+
+} // namespace
+
+TEST_CASE("Unwind.trapLeavesTheNextCallItsOwnSlots")
+{
+    // A thread sets context slot 0 and its core code traps. The core call is made below the canonical ABI,
+    // whose calls lock the store down at a trap, so that the store still runs guest code: a call of a second
+    // instance of the component starts with slots of its own, and a call the trapped one was nested in goes
+    // on with its own.
+    isoline::fiber::testing::requireFiberBackends();
+    auto const engine = GENERATE(from_range(enginesWithCompiled()));
+    CAPTURE(engine);
+    auto harness = Harness { componentOfText(SetsContextAndTraps), unwindOptions(engine) };
+    auto& store = *harness.store;
+    auto const trapping = harness.instance();
+    auto const other = harness.instance();
+    auto& runtime = isoline::api::testing::RuntimeAccess::runtimeOf(store.coreStore());
+    auto const run = [&](std::string_view name, std::span<isoline::api::Value> results) {
+        return store.coreStore().call(liftedExport(store, trapping, name).core, {}, results).has_value();
+    };
+    SECTION("on a fiber of its own")
+    {
+        auto isTrapped = false;
+        auto& task = store.resources().tasks().begin(trapping, TaskExclusivity::Exclusive);
+        auto thread = store.scheduler().createThread(task, [&](Thread&) -> std::expected<void, CallError> {
+            isTrapped = !run("trap", {});
+            return {};
+        });
+        REQUIRE(thread.has_value());
+        {
+            auto const active = isoline::component::runtime::ActiveCall { store };
+            auto const scope = store.coreStore().openInvocation();
+            REQUIRE(store.scheduler().resume(thread->get()));
+        }
+        store.resources().tasks().end(task.id());
+        CHECK(isTrapped);
+    }
+    SECTION("nested in a call on the host's stack")
+    {
+        auto const begin = [&] {
+            return TaskInProgress::begin(
+                store.resources().tasks(), store.scheduler(), store.instanceState(trapping));
+        };
+        auto const enclosing = begin();
+        REQUIRE(enclosing.has_value());
+        REQUIRE(run("keep", {}));
+        {
+            auto const nested = begin();
+            REQUIRE(nested.has_value());
+            CHECK_FALSE(run("trap", {}));
+        }
+        auto results = std::array<isoline::api::Value, 1> {};
+        REQUIRE(run("first", results));
+        CHECK(std::get<isoline::api::I32>(results[0]).bits == 7);
+    }
+    CHECK(runtime.contextSlots() == nullptr);
+    REQUIRE(store.state() == StoreState::Live);
+    CHECK(isoline::component::runtime::testing::u32Result(call(store, other, "first")) == 0);
 }

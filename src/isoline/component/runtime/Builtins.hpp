@@ -204,8 +204,10 @@ struct BuiltinHandlerRow
 /// @copydoc makeBackpressureInc
 [[nodiscard]] BuiltinFunction makeTaskCancel(BuiltinBinding const& binding);
 /// @copydoc makeBackpressureInc
+/// No host call reaches it: the engines make its access themselves (runtime::callContextSlot()).
 [[nodiscard]] BuiltinFunction makeContextGet(BuiltinBinding const& binding);
 /// @copydoc makeBackpressureInc
+/// No host call reaches it: the engines make its access themselves (runtime::callContextSlot()).
 [[nodiscard]] BuiltinFunction makeContextSet(BuiltinBinding const& binding);
 /// @copydoc makeBackpressureInc A store.
 [[nodiscard]] BuiltinFunction makeSubtaskCancel(BuiltinBinding const& binding);

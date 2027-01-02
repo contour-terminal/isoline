@@ -28,6 +28,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
   the default compile budget**, not of more than about 38,100: each reserves what it can take when compiled for
   Windows. `LoadLimits::maxCompileBytes` raises the budget
   ([compiler.md](docs/compiler.md#compile-memory-and-the-artifact-cap)).
+- **`context.get` and `context.set` cost no step and no frame in any engine**: components under a step limit get
+  further, and poll observers no longer see these two calls (#576).
 
 ### Fixed
 

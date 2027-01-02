@@ -204,7 +204,8 @@ inline constexpr auto PollSiteTable = std::to_array<PollSiteRow>({
     { .site = PollSite::FunctionEntry,
       .name = "function entry",
       .rule = "every callee entry, before its first instruction: call, call_indirect, call_ref, the "
-              "tail calls return_call*, host callees, and the embedder's entry; before the call depth "
+              "tail calls return_call*, host callees, and the embedder's entry (but never a component's "
+              "context.get or context.set, whose access every engine makes itself); before the call depth "
               "and the frame's stack charge are checked, so a call refused for its stack has cost its "
               "step, and a spent step budget traps before an exhausted stack",
       .charge = StepCharge::OneStep,

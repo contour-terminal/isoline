@@ -33,6 +33,7 @@
 #include <isoline/runtime/AtomicExecution.hpp>
 #include <isoline/runtime/AtomicTrapOrder.hpp>
 #include <isoline/runtime/ConstantExpression.hpp>
+#include <isoline/runtime/ContextSlot.hpp>
 #include <isoline/runtime/DebugHook.hpp>
 #include <isoline/runtime/FloatEnvironment.hpp>
 #include <isoline/runtime/HostCall.hpp>
@@ -466,8 +467,9 @@ namespace
         }
 
         /// Enters @p address, the one routine every call, tail call and the embedder's entry go
-        /// through: polls at FunctionEntry, then pushes a Wasm frame, its arguments moved off the
-        /// operand stack into its locals, or runs a host function to completion. Either charges its
+        /// through: makes the access of a `context.get` or `context.set` (accessContextSlot()), which neither
+        /// polls nor charges; or polls at FunctionEntry, then pushes a Wasm frame, its arguments moved off
+        /// the operand stack into its locals, or runs a host function to completion. Either charges its
         /// frame's static cost to the store first (validate::ValidatedModule::frameCost(),
         /// runtime::hostFrameCost()), after the poll and the depth check, and traps with
         /// CallStackExhausted when that would exceed StoreLimits::maxStackValues, as the spec lets an
@@ -478,9 +480,14 @@ namespace
         /// @param caller The instance a host callee is called by; nullopt for the embedder.
         [[nodiscard]] Step enterCallee(FuncAddr address, std::optional<uint32_t> caller)
         {
+            auto const& function = _store.function(address);
+            if (auto const access = function.contextSlot)
+            {
+                accessContextSlot(function, *access);
+                return {};
+            }
             if (auto const polled = poll(PollSite::FunctionEntry); !polled)
                 return polled;
-            auto const& function = _store.function(address);
             if (function.isHost())
                 return callHost(function, caller);
             if (_depth >= _store.limits().maxCallDepth)
@@ -550,6 +557,20 @@ namespace
             }
             _values.insert(_values.end(), results.begin(), results.end());
             return {};
+        }
+
+        /// Makes the access @p access of @p function, a `context.get` or `context.set`, through
+        /// runtime::callContextSlot(), the one routine of every engine: its argument leaves the operand
+        /// stack, or its result is pushed.
+        void accessContextSlot(FunctionInstance const& function, runtime::ContextSlotAccess access)
+        {
+            auto const& type = _store.type(function.typeId);
+            auto const paramCount = type.params.size();
+            auto result = std::array<Value, 1> {};
+            auto const results = std::span { result }.first(type.results.size());
+            runtime::callContextSlot(_store, access, std::span { _values }.last(paramCount), results);
+            _values.resize(_values.size() - paramCount);
+            _values.insert(_values.end(), results.begin(), results.end());
         }
 
         /// Returns from the current frame, its results left on the operand stack.

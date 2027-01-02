@@ -655,6 +655,8 @@ FuncAddr Store::addFunction(FunctionInstance function)
     requireUnobserved();
     Require(_functions.size() < _limits.maxFunctionInstances);
     function.type = &type(function.typeId); // checks that it is a function type
+    if (function.host)
+        function.contextSlot = function.host->contextSlot();
     ++_callableGeneration;
     if (!_dispatchRows)
         return append(_functions, std::move(function));

@@ -157,6 +157,12 @@ class IStackSwitcher
                                                    fiber::Fiber& fiber,
                                                    fiber::ResumeSignal signal) = 0;
 
+    /// Makes @p slots what the guest code that runs next reads and writes with `context.get` and
+    /// `context.set`, in the store resume() switches in (runtime::Store::setContextSlots()).
+    /// @param slots The context slots of the thread whose code runs (Thread::storage()), valid until the next
+    ///        call; null when none does.
+    virtual void publishContextSlots(uint64_t* slots) noexcept = 0;
+
   protected:
     IStackSwitcher() = default;
     IStackSwitcher(IStackSwitcher const&) = default;
@@ -451,6 +457,10 @@ class Scheduler
     /// @throws std::bad_alloc When a trap cannot be stored.
     [[nodiscard]] std::optional<std::expected<WaitOutcome, canonical::Trap>> endBlockAtOnce(
         Thread const& thread, WaitsForTurn waitsForTurn, Thread const* switchTo);
+
+    /// Publishes the context slots of innermostThread() (IStackSwitcher::publishContextSlots()): called
+    /// wherever that changes, and nowhere is it changed without.
+    void publishInnermost() noexcept;
 
     /// resume() with @p signal for the first thread of the chain.
     [[nodiscard]] std::expected<void, CallError> resumeWith(Thread& thread, fiber::ResumeSignal signal);

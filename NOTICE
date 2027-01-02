@@ -80,6 +80,11 @@ libpthread.a for wasm32-wasip3: musl's stdio, string, stdlib and thread function
 in the QuickJS guests; dlmalloc and wasi-libc's own helpers, as there; and compiler-rt's builtins (Apache-2.0 WITH
 LLVM-exception).
 
+The context-slots guests (benchmarks/component/context-slots/*.wasm, built by the commands of the README.md there)
+are Isoline's, under the Apache License, Version 2.0. They link wasi-sdk 34's start-up objects, members of its libc.a
+(musl's stdio, string, stdlib and libm functions, dlmalloc and wasi-libc's own helpers) and compiler-rt's builtins,
+under the licences named for the debug components above and, for libm, for the QuickJS guests below.
+
 The QuickJS guests (tests/guests/quickjs/quickjs.wasm and benchmarks/guests/js-*.wasm, built by
 tests/guests/quickjs/build-guest.sh) are compiled from third-party code, none of it kept in this repository
 as source; benchmarks/sources/PROVENANCE.md lists each part, its pin and the archive members linked:

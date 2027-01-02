@@ -14,6 +14,7 @@
 
 #include <isoline/binary/Types.hpp>
 #include <isoline/runtime/Abrupt.hpp>
+#include <isoline/runtime/ContextSlot.hpp>
 #include <isoline/runtime/Instantiate.hpp>
 #include <isoline/runtime/Limits.hpp>
 #include <isoline/runtime/SharedLinearMemory.hpp>
@@ -277,6 +278,15 @@ class IHostFunction
     {
         std::ignore = type;
         return nullptr;
+    }
+
+    /// The context slot it reads or writes, for the component runtime's `context.get` and `context.set`
+    /// (makeContextSlotFunction()): every engine then makes the access itself (callContextSlot()) in place of
+    /// a host call, with no poll and no frame.
+    /// @return The access; nullopt for every other host function.
+    [[nodiscard]] virtual std::optional<ContextSlotAccess> contextSlot() const noexcept
+    {
+        return std::nullopt;
     }
 
   protected:

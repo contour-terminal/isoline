@@ -68,19 +68,6 @@ class ComponentStore;
 /// @throws std::bad_alloc When a trap's message cannot be stored.
 [[nodiscard]] std::expected<void, CallError> taskCancel(IBuiltinHost& host, uint32_t instance);
 
-/// `canon context.get` (definitions.py's canon_context_get, 2255-2262): the current thread's context slot.
-/// @param host The store.
-/// @param slot The slot, 0 or 1 (checked: validation admits no other).
-/// @return Its value.
-[[nodiscard]] uint64_t contextGet(IBuiltinHost& host, uint32_t slot) noexcept;
-
-/// `canon context.set` (definitions.py's canon_context_set, 2264-2269): sets the current thread's context
-/// slot.
-/// @param host The store.
-/// @param slot The slot, 0 or 1 (checked).
-/// @param value Its new value.
-void contextSet(IBuiltinHost& host, uint32_t slot, uint64_t value) noexcept;
-
 /// What `subtask.cancel` answers when the subtask did not resolve yet (definitions.py's BLOCKED).
 inline constexpr auto SubtaskBlocked = uint32_t { 0xFFFF'FFFF };
 

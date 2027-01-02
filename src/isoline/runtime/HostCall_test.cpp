@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 #include <catch2/catch_test_macros.hpp>
 
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <expected>
@@ -13,6 +14,7 @@
 #include <isoline/binary/Types.hpp>
 #include <isoline/reference/ReferenceInterpreter.hpp>
 #include <isoline/runtime/Abrupt.hpp>
+#include <isoline/runtime/ContextSlot.hpp>
 #include <isoline/runtime/HostCall.hpp>
 #include <isoline/runtime/HostFunction.hpp>
 #include <isoline/runtime/Interrupt.hpp>
@@ -27,7 +29,12 @@
 using isoline::binary::FuncType;
 using isoline::reference::ReferenceInterpreter;
 using isoline::runtime::Abrupt;
+using isoline::runtime::callContextSlot;
 using isoline::runtime::callHostFunction;
+using isoline::runtime::ContextSlotAccess;
+using isoline::runtime::ContextSlotCount;
+using isoline::runtime::ContextSlotDirection;
+using isoline::runtime::ContextSlotWidth;
 using isoline::runtime::ExnAddr;
 using isoline::runtime::FuncAddr;
 using isoline::runtime::HeapMemoryAllocator;
@@ -37,6 +44,7 @@ using isoline::runtime::hostFrameCost;
 using isoline::runtime::I32;
 using isoline::runtime::I64;
 using isoline::runtime::InvocationScope;
+using isoline::runtime::makeContextSlotFunction;
 using isoline::runtime::makeHostFunction;
 using isoline::runtime::PollSite;
 using isoline::runtime::Ref;
@@ -185,6 +193,68 @@ TEST_CASE("HostCall.marksArgumentsEscaped")
     CHECK(store.exception(*handed).payload == std::vector<Value> { I32 { .bits = 42 } });
 }
 
+TEST_CASE("HostCall.contextSlotGetReadsTheCurrentSlots")
+{
+    auto fixture = Fixture {};
+    auto slots = std::array<uint64_t, ContextSlotCount> { 0x1'0000'0007, 9 };
+    fixture.store.setContextSlots(slots.data());
+    CHECK(fixture.store.contextSlots() == slots.data());
+    auto const get = [&](ContextSlotWidth width, uint8_t slot) {
+        auto result = std::array<Value, 1> {};
+        callContextSlot(fixture.store,
+                        { .direction = ContextSlotDirection::Get, .width = width, .slot = slot },
+                        {},
+                        result);
+        return result[0];
+    };
+    CHECK(get(ContextSlotWidth::Bits32, 0) == Value { I32 { .bits = 7 } });
+    CHECK(get(ContextSlotWidth::Bits64, 0) == Value { I64 { .bits = 0x1'0000'0007 } });
+    CHECK(get(ContextSlotWidth::Bits32, 1) == Value { I32 { .bits = 9 } });
+    // Another thread's slots, published, are what the next access reads.
+    auto others = std::array<uint64_t, ContextSlotCount> { 21, 22 };
+    fixture.store.setContextSlots(others.data());
+    CHECK(get(ContextSlotWidth::Bits32, 1) == Value { I32 { .bits = 22 } });
+}
+
+TEST_CASE("HostCall.contextSlotSetI32ClearsTheHighHalf")
+{
+    auto fixture = Fixture {};
+    auto slots = std::array<uint64_t, ContextSlotCount> { ~uint64_t { 0 }, ~uint64_t { 0 } };
+    fixture.store.setContextSlots(slots.data());
+    auto const set = [&](ContextSlotWidth width, uint8_t slot, Value value) {
+        callContextSlot(fixture.store,
+                        { .direction = ContextSlotDirection::Set, .width = width, .slot = slot },
+                        std::array { value },
+                        {});
+    };
+    set(ContextSlotWidth::Bits32, 0, I32 { .bits = 5 });
+    CHECK(slots == std::array<uint64_t, ContextSlotCount> { 5, ~uint64_t { 0 } });
+    set(ContextSlotWidth::Bits64, 1, I64 { .bits = 0x2'0000'0003 });
+    CHECK(slots == std::array<uint64_t, ContextSlotCount> { 5, 0x2'0000'0003 });
+}
+
+TEST_CASE("HostCall.contextSlotIsRecordedAsTheStoreAddsIt")
+{
+    // What an executor tells the built-ins by; every other host function has none. Called as a host function
+    // all the same, one makes the same access.
+    auto fixture = Fixture {};
+    auto slots = std::array<uint64_t, ContextSlotCount> { 3, 4 };
+    fixture.store.setContextSlots(slots.data());
+    auto const access = ContextSlotAccess { .direction = ContextSlotDirection::Get,
+                                            .width = ContextSlotWidth::Bits32,
+                                            .slot = 1 };
+    auto const get = fixture.store.addHostFunction(
+        FuncType { .params = {}, .results = { isoline::binary::I32 } }, makeContextSlotFunction(access));
+    REQUIRE(get.has_value());
+    CHECK(fixture.store.function(*get).contextSlot == access);
+    auto const other =
+        fixture.host(FuncType {}, [](HostContext&, auto, auto) noexcept -> Outcome { return {}; });
+    CHECK_FALSE(fixture.store.function(other).contextSlot.has_value());
+    auto results = std::vector<Value>(1);
+    REQUIRE(fixture.call(*get, {}, results).has_value());
+    CHECK(results[0] == Value { I32 { .bits = 4 } });
+}
+
 // The contract checks: each ends the process on purpose, so the unit run skips them and CTest runs
 // each alone (tests/CMakeLists.txt).
 
@@ -220,4 +290,16 @@ TEST_CASE("Contract.HostCall.resultsAsWideAsTheResults", "[.contract]")
     auto results = std::vector<Value>(1);
     std::ignore = fixture.call(function, args, results);
     FAIL("SURVIVED: a host call with too few result slots");
+}
+
+TEST_CASE("Contract.HostCall.contextSlotWithoutAThread", "[.contract]")
+{
+    isoline::runtime::testing::endAtContractViolation();
+    auto fixture = Fixture {};
+    auto result = std::array<Value, 1> {};
+    callContextSlot(fixture.store,
+                    { .direction = ContextSlotDirection::Get, .width = ContextSlotWidth::Bits32, .slot = 0 },
+                    {},
+                    result);
+    FAIL("SURVIVED: a context slot read with no component thread");
 }

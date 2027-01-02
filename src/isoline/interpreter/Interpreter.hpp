@@ -105,7 +105,8 @@ class Interpreter final: public runtime::ICodeExecutor
     /// Invokes a function, as the spec's invocation does (4.5.5).
     ///
     /// A host function runs through runtime::callHostFunction() after the FunctionEntry poll, the embedder
-    /// its caller (runtime::HostContext::callerInstance() is nullopt).
+    /// its caller (runtime::HostContext::callerInstance() is nullopt); but a `context.get` or `context.set`
+    /// polls nowhere, its access made by runtime::callContextSlot().
     ///
     /// Precondition (checked): an invocation is open on @p store (runtime::InvocationScope); @p function is a
     /// host function, or a module function whose instance holds a LoweredModule lowered for this
