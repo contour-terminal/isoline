@@ -633,12 +633,13 @@ TEST_CASE("WaiterTable.refusedWaitCountsNoWaiter", "[threading]")
     auto stop = std::atomic<bool> { false };
     auto refusing = Agent { environment.waiter(), environment.clock(), 1 };
     auto refusals = std::async(std::launch::async, [&] {
-        auto count = 0;
+        // Wide: a wait of 1 us may take a clock tick of 15 ms, and then there are billions of refusals.
+        auto count = uint64_t { 0 };
         while (!stop.load(std::memory_order_acquire))
         {
             auto const result = memory.table.wait(
                 Address + 12, ExpectedValue { .value = Held, .widthBytes = 4 }, -1, refusing.context);
-            count += result == std::unexpected { Trap { TrapCode::WaiterLimitExceeded } } ? 1 : 0;
+            count += result == std::unexpected { Trap { TrapCode::WaiterLimitExceeded } } ? 1U : 0U;
         }
         return count;
     });
